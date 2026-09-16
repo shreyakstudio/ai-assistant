@@ -21,4 +21,4 @@ def get_response(message: str):
         return response.text
 
     except Exception as e:
-         raise RuntimeError("Gemini request failed") from e
+      raise RuntimeError("Gemini request failed") from e
