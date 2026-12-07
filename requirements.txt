@@ -32,4 +32,8 @@ typing_extensions==4.16.0
 urllib3==2.8.0
 uvicorn==0.53.0
 websockets==16.1.1
-groq
+groq==1.7.0
+SQLAlchemy==2.1.10
+psycopg[binary]==3.3.9
+pgvector==0.5.1
+fastembed==0.9.1
