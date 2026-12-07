@@ -1,4 +1,14 @@
 
+# Single source of truth: each support category and the team that
+# handles it. Also used by seed_db.py to fill the database tables.
+TEAM_MAPPING = {
+    "Payment Issues": "Payments Support",
+    "Account & Login Issues": "Account Support",
+    "Technical Issues": "Technical Support",
+    "Refund & Cancellation": "Refunds Support"
+}
+
+
 def get_support_team(category: str) -> str:
     """
     Assign a customer support team based on the issue category.
@@ -7,14 +17,7 @@ def get_support_team(category: str) -> str:
         category: The customer's issue category.
     """
 
-    team_mapping = {
-        "Payment Issues": "Payments Support",
-        "Account & Login Issues": "Account Support",
-        "Technical Issues": "Technical Support",
-        "Refund & Cancellation": "Refunds Support"
-    }
-
-    return team_mapping.get(category, "Unassigned")
+    return TEAM_MAPPING.get(category, "Unassigned")
 
 
 def get_priority_guidance(category: str) -> dict:
