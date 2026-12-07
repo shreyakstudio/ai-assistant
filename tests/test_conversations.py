@@ -100,11 +100,17 @@ class ConversationPersistenceTests(unittest.TestCase):
                                return_value=fake_triage())
         self.mock_ai = self.ai.start()
 
+        # Policy retrieval (RAG) is tested in tests/test_rag.py
+        self.rag = patch("services.rag_service.find_policy_context",
+                         return_value=([], "no_relevant_policy"))
+        self.rag.start()
+
         # Every test starts from a seeded test database
         from seed_db import seed_categories_and_teams
         seed_categories_and_teams(self.session)
 
     def tearDown(self):
+        self.rag.stop()
         self.ai.stop()
         self.main.app.dependency_overrides.clear()
         self.session.close()
@@ -381,7 +387,12 @@ class DatabaseUnavailableTests(unittest.TestCase):
                                return_value=fake_triage())
         self.ai.start()
 
+        self.rag = patch("services.rag_service.find_policy_context",
+                         return_value=([], "unavailable"))
+        self.rag.start()
+
     def tearDown(self):
+        self.rag.stop()
         self.ai.stop()
         self.main.app.dependency_overrides.clear()
         self.session.close()

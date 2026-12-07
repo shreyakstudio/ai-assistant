@@ -86,6 +86,14 @@ class MockedAITestCase(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+        # /triage also looks up policy documents (RAG). These tests are
+        # about the Month 2 logic, so retrieval returns nothing and
+        # never touches a database or the embedding model.
+        rag_patcher = patch("services.rag_service.find_policy_context",
+                            return_value=([], "no_relevant_policy"))
+        rag_patcher.start()
+        self.addCleanup(rag_patcher.stop)
+
         # Hide the error prints that the service writes on failures
         print_patcher = patch("builtins.print")
         print_patcher.start()

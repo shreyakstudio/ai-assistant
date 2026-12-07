@@ -90,11 +90,54 @@ def get_safe_response(category: str) -> str:
     )
 
 
-def contains_unsupported_claim(response: str) -> bool:
+# Any time period such as "5-7 business days", "5 to 7 business days",
+# "24 hours", "30 days" or "60 minutes".
+TIMELINE_PATTERN = re.compile(
+    r"\b\d+(?:\s*(?:-|–|—|to)\s*\d+)?\s+"
+    r"(?:business\s+|working\s+|calendar\s+)?"
+    r"(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)\b",
+    re.IGNORECASE
+)
+
+
+def normalize_timeline_text(text: str) -> str:
+    """Lowercase, and write every range as "5-7" so dashes match."""
+
+    text = text.lower()
+    text = re.sub(r"(\d)\s*(?:-|–|—|to)\s*(\d)", r"\1-\2", text)
+    return re.sub(r"\s+", " ", text)
+
+
+def has_unsupported_timeline(response: str, policy_context: str) -> bool:
+    """
+    True if the response mentions a timeline that does not appear,
+    exactly, in the policy text retrieved for this request.
+
+    "5 business days" is NOT accepted just because the policy says
+    "3-5 business days": the number must not be part of a longer range.
+    """
+
+    context = normalize_timeline_text(policy_context)
+
+    for match in TIMELINE_PATTERN.finditer(response):
+        timeline = normalize_timeline_text(match.group())
+        exact = r"(?<![\d-])" + re.escape(timeline) + r"(?![-\w])"
+
+        if not re.search(exact, context):
+            return True
+
+    return False
+
+
+def contains_unsupported_claim(response: str, policy_context: str = "") -> bool:
     """
     Detect unsupported promises, invented contact details,
-    and claims about actions not performed by the application.
+    claims about actions not performed by the application,
+    and timelines that are not in the retrieved policy text.
     """
+
+    if has_unsupported_timeline(response, policy_context):
+        return True
 
     patterns = [
         # Claims that the assistant will perform an action
@@ -119,11 +162,11 @@ def contains_unsupported_claim(response: str) -> bool:
         r"\b(has|have) been\s+"
         r"(flagged|investigated|escalated|approved|resolved|processed|forwarded)",
 
-        # Unsupported refund promises and timelines
+        # Unsupported refund promises
         r"\b(refund|payment)\s+will be\s+"
         r"(issued|processed|approved)",
 
-        r"\b\d+\s*[-–]\s*\d+\s+business days\b",
+        # Timelines are checked separately in has_unsupported_timeline()
 
         # Invented email addresses
         r"\b[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}\b",
@@ -448,7 +491,82 @@ def parse_routing_decision(content, result: TriageResult, tools_used: list):
     return decision.assigned_team, decision.priority, tools_used
 
 
-def get_triage_result(message: str):
+# ---------------------------------------------------------------
+# Conversation memory and policy context (RAG)
+# ---------------------------------------------------------------
+
+MEMORY_INSTRUCTIONS = """
+        CONVERSATION HISTORY:
+
+        Earlier messages from this conversation may appear before
+        the customer's current message. Use them to understand
+        follow-up questions, but classify the CURRENT message.
+"""
+
+
+def build_policy_prompt(policy_chunks: list) -> str:
+    """The policy section of the system prompt."""
+
+    if not policy_chunks:
+        return """
+        POLICY CONTEXT:
+
+        No policy documents were found for this message.
+        Do not state any policy rules, eligibility conditions,
+        fees or timelines. If the customer asks about a policy,
+        say that the available policy information does not
+        specify it.
+"""
+
+    sections = "\n\n".join(
+        f"[{number}] {chunk['title']} ({chunk['filename']})\n"
+        f"{chunk['content']}"
+        for number, chunk in enumerate(policy_chunks, start=1)
+    )
+
+    return f"""
+        POLICY CONTEXT (FICTIONAL SAMPLE POLICIES retrieved for
+        this message):
+
+{sections}
+
+        POLICY RULES:
+
+        - Use the policy context above as the only source of
+          policy facts (rules, eligibility, timelines).
+        - Do not invent policy details. If the policy context
+          does not answer the customer's question, say that the
+          available policy information does not specify it.
+        - Only mention a timeline if that exact timeline appears
+          in the policy context.
+        - Policies describe rules. They do not mean any action
+          was taken. Never say that a refund, cancellation,
+          payment or account change has been completed or approved.
+"""
+
+
+def build_history_messages(history: list) -> list:
+    """Earlier conversation messages in Groq's chat format."""
+
+    return [
+        {"role": item["role"], "content": item["content"]}
+        for item in history
+        if item["role"] in ("user", "assistant")
+    ]
+
+
+def get_triage_result(message: str, history: list | None = None,
+                      policy_chunks: list | None = None):
+    """
+    history:       earlier messages of this conversation, oldest first
+                   ([{"role": "user" | "assistant", "content": ...}])
+    policy_chunks: policy text retrieved for this message (RAG)
+    """
+
+    history = history or []
+    policy_chunks = policy_chunks or []
+    policy_context = "\n\n".join(chunk["content"] for chunk in policy_chunks)
+
     try:
 
         prompt = """
@@ -509,7 +627,9 @@ def get_triage_result(message: str):
         - Be polite, professional, empathetic, and concise.
         - Never claim that an issue has already been flagged,
           investigated, escalated, approved, or resolved.
-        - Never promise a refund or a processing timeline.
+        - Never promise a refund.
+        - Do not state a processing timeline unless that exact
+          timeline appears in the POLICY CONTEXT below.
         - Never claim that a support team has already taken action.
         - Never invent transaction status or outcomes.
         - Suggest what the appropriate support team can do next.
@@ -521,10 +641,13 @@ def get_triage_result(message: str):
 
         # Step 1: Classify the customer's issue
 
+        prompt += MEMORY_INSTRUCTIONS + build_policy_prompt(policy_chunks)
+
         classification = client.chat.completions.create(
             model=MODEL,
             messages=[
                 {"role": "system", "content": prompt},
+                *build_history_messages(history),
                 {"role": "user", "content": message}
             ],
             response_format={"type": "json_object"},
@@ -573,7 +696,8 @@ def get_triage_result(message: str):
 
         # Step 4: Validate the suggested response
 
-        if contains_unsupported_claim(result.suggested_response):
+        if contains_unsupported_claim(result.suggested_response,
+                                      policy_context):
             result.suggested_response = get_safe_response(
                 result.category
             )

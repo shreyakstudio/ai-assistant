@@ -22,6 +22,9 @@ from schemas import TriageResult
 
 TITLE_LENGTH = 80
 
+# How many earlier messages are given to the AI as conversation memory
+MEMORY_LIMIT = 10
+
 
 class DatabaseNotReadyError(Exception):
     """The categories or teams have not been seeded (run seed_db.py)."""
@@ -59,6 +62,29 @@ def get_user_conversation(db: Session, conversation_id: int,
         .join(Conversation.user)
         .where(Conversation.id == conversation_id, User.email == email)
     )
+
+
+def get_recent_messages(db: Session, conversation_id: int,
+                        limit: int = MEMORY_LIMIT) -> list[dict]:
+    """
+    The last `limit` messages of ONE conversation, oldest first.
+
+    Only call this after checking that the conversation belongs to the
+    user (get_user_conversation). It must be called BEFORE the current
+    message is saved, so the current message is never in the history.
+    """
+
+    newest_first = db.scalars(
+        select(Message)
+        .where(Message.conversation_id == conversation_id)
+        .order_by(Message.id.desc())
+        .limit(limit)
+    ).all()
+
+    return [
+        {"role": message.role, "content": message.content}
+        for message in reversed(newest_first)
+    ]
 
 
 def format_assistant_message(result: TriageResult, assigned_team: str) -> str:
