@@ -193,6 +193,8 @@ class ValidationRuleTests(unittest.TestCase):
             "This has been escalated to our engineers.",
             "Please reach out to the Account Support team.",
             "Please contact support for help.",
+                        "Our payment support team can investigate and resolve the duplicate charge.",
+            "They will guide you through the next steps to correct the billing.",
         ]
         for response in unsafe:
             self.assertTrue(ai_service.contains_unsupported_claim(response),

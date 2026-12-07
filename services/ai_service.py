@@ -151,6 +151,14 @@ def contains_unsupported_claim(response: str) -> bool:
         # Promises to provide a future update
         r"\b(i|we)(?:'ll| will)\s+"
         r"(let you know|update you|get back to you|follow up)",
+
+                # Unsupported claims about what a support team can do
+        r"\b(?:our\s+)?[\w&'-]+(?:\s+[\w&'-]+)*\s+support team"
+        r"\s+can\s+(investigate|resolve|process|approve|refund|cancel)",
+
+        # Unsupported promises that a team will guide the customer
+        r"\bthey(?:'ll| will)\s+(guide|investigate|resolve|process|"
+        r"approve|refund|cancel|contact)",
     ]
 
 
