@@ -3,7 +3,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, field_validator
 
-from services.gemini_service import get_response, get_triage_result
+from services.ai_service import get_response, get_triage_result
 
 
 app = FastAPI(title="Intelligent Support Triage Agent")
