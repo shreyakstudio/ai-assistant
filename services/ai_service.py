@@ -6,8 +6,8 @@ import re
 from dotenv import load_dotenv
 from groq import Groq
 
-from schemas import TriageResult
-from tools.support_tools import get_support_team
+from schemas import RoutingDecision, TriageResult
+from tools.support_tools import get_priority_guidance, get_support_team
 
 
 load_dotenv()
@@ -57,7 +57,7 @@ def get_safe_response(category: str) -> str:
             "I'm sorry to hear about the payment issue. "
             "Please keep your transaction details and payment "
             "confirmation available. The Payments Support team "
-            "can review the duplicate charge and help determine "
+            "can review the charge and help determine "
             "the appropriate next steps."
         ),
 
@@ -78,7 +78,7 @@ def get_safe_response(category: str) -> str:
         "Refund & Cancellation": (
             "Thank you for sharing your request. Please keep your "
             "subscription details available. The Refunds Support "
-            "team can review your cancellation request and explain "
+            "team can review your refund or cancellation request and explain "
             "the applicable process and next steps."
         )
     }
@@ -128,19 +128,33 @@ def contains_unsupported_claim(response: str) -> bool:
         # Invented email addresses
         r"\b[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}\b",
 
-        # Unsupported contact instructions
-        r"\b(please\s+)?(contact|call|email|reach out to)\s+"
-        r".{0,60}(support|billing|technical|account)\s+"
-        r"(team|department|support)?",
+        # Unsupported contact instructions, e.g. "contact our billing team".
+        # The verb must be followed by us/our/the, so the noun "email"
+        # (as in "update your email from the account page") is not flagged.
+        r"\b(contact|call|email|reach out to)\s+(us|our|the)\b"
+        r".{0,40}?\b(support|billing|technical|account)\b",
+
+        r"\bcontact support\b",
 
         # Asking customers to forward information to a team
         r"\b(please\s+)?(forward|send)\s+"
         r".{0,60}\b(to|our)\s+"
         r".{0,40}\b(team|support|department)\b",
 
+
         # Invented phone contact details
-        r"\bcall us at\s+[\d()+\-\s]{7,}"
+        r"\bcall us at\s+[\d()+\-\s]{7,}",
+
+        # Unsupported promises to check or follow up with another team
+        r"\b(i|we) can\s+(check|look into|verify|confirm|follow up)",
+
+        # Promises to provide a future update
+        r"\b(i|we)(?:'ll| will)\s+"
+        r"(let you know|update you|get back to you|follow up)",
     ]
+
+
+        
 
     return any(
         re.search(pattern, response, re.IGNORECASE)
@@ -152,9 +166,10 @@ def contains_unsupported_claim(response: str) -> bool:
 def validate_priority(message: str, category: str, ai_priority: str) -> str:
     text = message.lower()
 
-    # Account lockouts are high priority
+    # Account lockouts are high priority.
+    # Whole-word match, so "unlocked" does not count as a lockout.
     if category == "Account & Login Issues":
-        if any(word in text for word in ["locked", "lockout", "locked out"]):
+        if re.search(r"\b(locked|lockout)\b", text):
             return "High"
 
     # Duplicate and incorrect charges have financial impact
@@ -165,6 +180,21 @@ def validate_priority(message: str, category: str, ai_priority: str) -> str:
             "charged more than once",
             "incorrect charge",
             "wrong amount charged"
+        ]):
+            return "High"
+
+    # A complete application outage is high priority
+    if category == "Technical Issues":
+        if any(phrase in text for phrase in [
+            "outage",
+            "completely down",
+            "app is down",
+            "application is down",
+            "website is down",
+            "site is down",
+            "service is down",
+            "nothing is working",
+            "nothing works"
         ]):
             return "High"
 
@@ -180,6 +210,235 @@ def validate_priority(message: str, category: str, ai_priority: str) -> str:
 
     # Keep the AI's priority when no clear rule applies
     return ai_priority
+
+
+# ---------------------------------------------------------------
+# AI agent tool calling
+# ---------------------------------------------------------------
+
+CATEGORIES = [
+    "Payment Issues",
+    "Account & Login Issues",
+    "Technical Issues",
+    "Refund & Cancellation"
+]
+
+# Safety limits so the agent can never loop forever
+MAX_AGENT_STEPS = 4
+MAX_TOOL_CALLS = 6
+
+# Python functions the AI is allowed to call
+AVAILABLE_TOOLS = {
+    "get_support_team": get_support_team,
+    "get_priority_guidance": get_priority_guidance
+}
+
+# Tool descriptions sent to Groq
+TOOL_DEFINITIONS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "get_support_team",
+            "description": (
+                "Assign the correct support team "
+                "based on the issue category."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "category": {"type": "string", "enum": CATEGORIES}
+                },
+                "required": ["category"],
+                "additionalProperties": False
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_priority_guidance",
+            "description": (
+                "Get the High, Medium and Low priority rules "
+                "for an issue category."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "category": {"type": "string", "enum": CATEGORIES}
+                },
+                "required": ["category"],
+                "additionalProperties": False
+            }
+        }
+    }
+]
+
+AGENT_PROMPT = """
+You are a support ticket routing agent. The customer's ticket
+has already been classified.
+
+Your steps:
+1. Call get_support_team to find the team for the category.
+2. Call get_priority_guidance to get the priority rules
+   for the category.
+3. Compare the customer's message with the guidance and
+   decide the final priority.
+
+Always use the exact category you are given.
+Do not guess the team: use the get_support_team result.
+
+After you have the tool results, reply with only this JSON:
+{"assigned_team": "<team>", "priority": "High" or "Medium" or "Low"}
+"""
+
+
+def run_tool(tool_name: str, arguments_text: str, expected_category: str) -> dict:
+    """
+    Validate one tool request from the AI and run the Python function.
+
+    Problems are returned as {"error": ...} instead of raising, so the
+    AI can see what went wrong and try again.
+    """
+
+    if tool_name not in AVAILABLE_TOOLS:
+        return {"error": f"Unknown tool: {tool_name}"}
+
+    try:
+        arguments = json.loads(arguments_text or "{}")
+    except json.JSONDecodeError:
+        return {"error": "Tool arguments must be valid JSON."}
+
+    if not isinstance(arguments, dict):
+        return {"error": "Tool arguments must be a JSON object."}
+
+    category = arguments.get("category")
+
+    if category not in CATEGORIES:
+        return {"error": f"Invalid category: {category}"}
+
+    if category != expected_category:
+        return {
+            "error": f"Use the classified category: {expected_category}"
+        }
+
+    try:
+        return {"result": AVAILABLE_TOOLS[tool_name](category)}
+    except Exception as e:
+        print("TOOL ERROR:", tool_name, repr(e))
+        return {"error": f"{tool_name} failed to run."}
+
+
+def run_routing_agent(message: str, result: TriageResult):
+    """
+    A small, bounded tool-calling loop:
+
+    1. Send the ticket and the tool list to the AI.
+    2. If the AI requests tools, run the Python functions and
+       send the results back to the AI.
+    3. Repeat until the AI gives a final answer, or stop after
+       MAX_AGENT_STEPS.
+
+    Returns (assigned_team, priority, tools_used).
+    Raises RuntimeError if the agent does not finish correctly.
+    """
+
+    messages = [
+        {"role": "system", "content": AGENT_PROMPT},
+        {
+            "role": "user",
+            "content": (
+                f"Category: {result.category}\n"
+                f"Current priority: {result.priority}\n"
+                f"Summary: {result.summary}\n"
+                f"Customer message: {message}"
+            )
+        }
+    ]
+
+    tools_used = []
+    tool_call_count = 0
+
+    for step in range(MAX_AGENT_STEPS):
+
+        response = client.chat.completions.create(
+            model=MODEL,
+            messages=messages,
+            tools=TOOL_DEFINITIONS,
+            tool_choice="auto",
+            temperature=0,
+            max_completion_tokens=1024,
+            include_reasoning=False
+        )
+
+        reply = response.choices[0].message
+
+        # No tool requests means the AI has given its final answer
+        if not reply.tool_calls:
+            return parse_routing_decision(reply.content, result, tools_used)
+
+        tool_call_count += len(reply.tool_calls)
+
+        if tool_call_count > MAX_TOOL_CALLS:
+            raise RuntimeError("Too many tool calls requested.")
+
+        # Remember the AI's tool requests in the conversation
+        messages.append({
+            "role": "assistant",
+            "content": reply.content or "",
+            "tool_calls": [
+                {
+                    "id": call.id,
+                    "type": "function",
+                    "function": {
+                        "name": call.function.name,
+                        "arguments": call.function.arguments
+                    }
+                }
+                for call in reply.tool_calls
+            ]
+        })
+
+        # Run each requested tool and send the result back to the AI
+        for call in reply.tool_calls:
+            output = run_tool(
+                call.function.name,
+                call.function.arguments,
+                result.category
+            )
+
+            if "result" in output:
+                tools_used.append(call.function.name)
+
+            messages.append({
+                "role": "tool",
+                "tool_call_id": call.id,
+                "content": json.dumps(output)
+            })
+
+    raise RuntimeError("Agent did not finish within the step limit.")
+
+
+def parse_routing_decision(content, result: TriageResult, tools_used: list):
+    """
+    Validate the AI agent's final answer.
+    """
+
+    if not content:
+        raise RuntimeError("Agent returned an empty answer.")
+
+    if "get_support_team" not in tools_used:
+        raise RuntimeError("Agent did not use get_support_team.")
+
+    decision = RoutingDecision.model_validate(json.loads(content))
+
+    # The team must match the deterministic Python mapping
+    expected_team = get_support_team(result.category)
+
+    if decision.assigned_team != expected_team:
+        raise RuntimeError("Agent returned the wrong support team.")
+
+    return decision.assigned_team, decision.priority, tools_used
+
 
 def get_triage_result(message: str):
     try:
@@ -274,105 +533,44 @@ def get_triage_result(message: str):
         result = TriageResult.model_validate(
             json.loads(content)
         )
-        result.priority = validate_priority(
-    message,
-    result.category,
-    result.priority
-)
 
-        # Step 2: Request the Python support-team function
+        # Step 2: Let the AI agent call the Python tools to route the
+        # ticket. If the agent fails or returns something invalid, fall
+        # back to calling the Python function directly, so the customer
+        # still gets a correct team.
 
-        tool_response = client.chat.completions.create(
-            model=MODEL,
-            messages=[
-                {
-                    "role": "user",
-                    "content": (
-                        f"Assign a support team for this category: "
-                        f"{result.category}. "
-                        "Call get_support_team using this exact category."
-                    )
-                }
-            ],
-            tools=[
-                {
-                    "type": "function",
-                    "function": {
-                        "name": "get_support_team",
-                        "description": (
-                            "Assign the correct support team "
-                            "based on the issue category."
-                        ),
-                        "parameters": {
-                            "type": "object",
-                            "properties": {
-                                "category": {
-                                    "type": "string",
-                                    "enum": [
-                                        "Payment Issues",
-                                        "Account & Login Issues",
-                                        "Technical Issues",
-                                        "Refund & Cancellation"
-                                    ]
-                                }
-                            },
-                            "required": ["category"],
-                            "additionalProperties": False
-                        }
-                    }
-                }
-            ],
-            tool_choice={
-                "type": "function",
-                "function": {
-                    "name": "get_support_team"
-                }
-            },
-            max_completion_tokens=512,
-            include_reasoning=False
-        )
-
-        # Step 3: Validate the requested function call
-
-        tool_calls = tool_response.choices[0].message.tool_calls
-
-        if not tool_calls:
-            raise RuntimeError("Groq did not request a function call.")
-
-        if len(tool_calls) != 1:
-            raise RuntimeError("Unexpected number of function calls.")
-
-        function_call = tool_calls[0]
-
-        if function_call.function.name != "get_support_team":
-            raise RuntimeError("Unexpected function requested.")
-
-        arguments = json.loads(
-            function_call.function.arguments
-        )
-
-        category = arguments.get("category")
-
-        if category != result.category:
-            raise RuntimeError(
-                "Function category does not match classification."
+        try:
+            assigned_team, agent_priority, tools_used = run_routing_agent(
+                message, result
             )
+            result.priority = agent_priority
+            routing_method = "ai_agent"
 
-        # Step 4: Execute the actual Python function
-
-        assigned_team = get_support_team(category)
+        except Exception as e:
+            print("ROUTING AGENT FALLBACK:", repr(e))
+            assigned_team = get_support_team(result.category)
+            tools_used = []
+            routing_method = "python_fallback"
 
         if assigned_team == "Unassigned":
             raise RuntimeError("No support team found.")
 
-        # Step 5: Validate the suggested response
+        # Step 3: Python priority rules always have the final say
+
+        result.priority = validate_priority(
+            message,
+            result.category,
+            result.priority
+        )
+
+        # Step 4: Validate the suggested response
 
         if contains_unsupported_claim(result.suggested_response):
             result.suggested_response = get_safe_response(
                 result.category
             )
 
-        return result, assigned_team
+        return result, assigned_team, routing_method, tools_used
 
     except Exception as e:
         print("GROQ TRIAGE ERROR:", repr(e))

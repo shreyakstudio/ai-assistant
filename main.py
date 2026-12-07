@@ -53,10 +53,14 @@ def chat(request: ChatRequest):
 @app.post("/triage")
 def triage(request: ChatRequest):
     try:
-        result, assigned_team = get_triage_result(request.message)
+        result, assigned_team, routing_method, tools_used = (
+            get_triage_result(request.message)
+        )
 
         result_dict = result.model_dump()
         result_dict["assigned_team"] = assigned_team
+        result_dict["routing_method"] = routing_method
+        result_dict["tools_used"] = tools_used
 
         return result_dict
 
