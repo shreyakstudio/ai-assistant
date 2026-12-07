@@ -53,11 +53,15 @@ def get_triage_result(message: str):
           Refund & Cancellation.
 
         Priority guidelines:
-        - High: Significant financial impact, account lockout,
-          or urgent disruption.
-        - Medium: Problem affecting normal usage with a workaround.
-        - Low: General queries or non-urgent requests.
+- High: Significant financial impact, account lockout,
+  complete application outage, or urgent business disruption.
+- Medium: A specific feature is not working, such as
+  document uploads, but the rest of the application
+  remains usable.
+- Low: General queries or non-urgent requests.
 
+Do not classify an issue as High only because it
+happens repeatedly. Consider its actual impact.
         Write a short issue summary and a helpful suggested
         response for the support agent.
 

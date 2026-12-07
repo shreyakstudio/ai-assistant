@@ -2,6 +2,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from services.gemini_service import get_response, get_triage_result
+from tools.support_tools import get_support_team
 app = FastAPI()
 app.add_middleware(
     CORSMiddleware,
@@ -14,12 +15,7 @@ app.add_middleware(
 class ChatRequest(BaseModel):
     message: str
 
-TEAM_MAPPING = {
-    "Payment Issues": "Payments Support",
-    "Account & Login Issues": "Account Support",
-    "Technical Issues": "Technical Support",
-    "Refund & Cancellation": "Refunds Support"
-}
+
 
 
 @app.get("/")
@@ -48,7 +44,7 @@ def triage(request: ChatRequest):
 
         result_dict = result.model_dump()
 
-        result_dict["assigned_team"] = TEAM_MAPPING[result.category]
+        result_dict["assigned_team"] = get_support_team(result.category)
 
         return result_dict
 
