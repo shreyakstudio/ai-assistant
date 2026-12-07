@@ -1,8 +1,14 @@
 
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, field_validator
+import re
 
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field, field_validator, model_validator
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
+
+from database import get_db
+from services import conversation_service
 from services.ai_service import get_response, get_triage_result
 
 
@@ -32,6 +38,69 @@ class ChatRequest(BaseModel):
         return value
 
 
+# Email is only used to identify a user in this local prototype.
+# It is NOT authentication and NOT secure multi-user access.
+EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def normalize_email(value: str) -> str:
+    """Trim and lowercase an email, and check its basic format."""
+
+    value = value.strip().lower()
+
+    if len(value) > 320 or not EMAIL_PATTERN.match(value):
+        raise ValueError("Please provide a valid email address.")
+
+    return value
+
+
+class TriageRequest(ChatRequest):
+    """
+    A triage request. If user_email is given, the result is saved.
+    Without it, triage works as before and nothing is saved.
+    """
+
+    user_email: str | None = None
+    conversation_id: int | None = Field(default=None, gt=0)
+
+    @field_validator("user_email")
+    @classmethod
+    def validate_user_email(cls, value):
+        if value is None:
+            return None
+
+        return normalize_email(value)
+
+    @model_validator(mode="after")
+    def conversation_needs_email(self):
+        if self.conversation_id is not None and self.user_email is None:
+            raise ValueError(
+                "user_email is required to continue a conversation."
+            )
+
+        return self
+
+
+def email_from_query(user_email: str) -> str:
+    """Validate the user_email query parameter."""
+
+    try:
+        return normalize_email(user_email)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error))
+
+
+DATABASE_ERROR = HTTPException(
+    status_code=503,
+    detail="The database is unavailable. Please try again later."
+)
+
+CONVERSATION_NOT_FOUND = HTTPException(
+    status_code=404,
+    detail="Conversation not found."
+)
+
+
 @app.get("/")
 def home():
     return {"message": "AI Assistant is running!"}
@@ -51,7 +120,21 @@ def chat(request: ChatRequest):
 
 
 @app.post("/triage")
-def triage(request: ChatRequest):
+def triage(request: TriageRequest, db: Session = Depends(get_db)):
+
+    # Check ownership BEFORE calling the AI, so a request for someone
+    # else's conversation is rejected without using the AI service.
+    if request.conversation_id is not None:
+        try:
+            conversation = conversation_service.get_user_conversation(
+                db, request.conversation_id, request.user_email
+            )
+        except SQLAlchemyError:
+            raise DATABASE_ERROR
+
+        if conversation is None:
+            raise CONVERSATION_NOT_FOUND
+
     try:
         result, assigned_team, routing_method, tools_used = (
             get_triage_result(request.message)
@@ -62,10 +145,72 @@ def triage(request: ChatRequest):
         result_dict["routing_method"] = routing_method
         result_dict["tools_used"] = tools_used
 
-        return result_dict
-
     except RuntimeError:
         raise HTTPException(
             status_code=502,
             detail="Unable to process the support issue."
         )
+
+    # Policy sources will be filled in when RAG is added
+    result_dict["sources"] = []
+    result_dict["ticket_id"] = None
+    result_dict["conversation_id"] = None
+
+    if request.user_email is None:
+        return result_dict
+
+    try:
+        ticket_id, conversation_id = conversation_service.save_triage(
+            db,
+            email=request.user_email,
+            conversation_id=request.conversation_id,
+            message=request.message,
+            result=result,
+            assigned_team=assigned_team,
+        )
+
+    except LookupError:
+        raise CONVERSATION_NOT_FOUND
+
+    except conversation_service.DatabaseNotReadyError:
+        raise HTTPException(
+            status_code=503,
+            detail="The database has not been set up. Run seed_db.py."
+        )
+
+    except SQLAlchemyError:
+        raise DATABASE_ERROR
+
+    result_dict["ticket_id"] = ticket_id
+    result_dict["conversation_id"] = conversation_id
+
+    return result_dict
+
+
+@app.get("/conversations")
+def get_conversations(user_email: str, db: Session = Depends(get_db)):
+    email = email_from_query(user_email)
+
+    try:
+        return conversation_service.list_conversations(db, email)
+    except SQLAlchemyError:
+        raise DATABASE_ERROR
+
+
+@app.get("/conversations/{conversation_id}")
+def get_conversation(conversation_id: int, user_email: str,
+                     db: Session = Depends(get_db)):
+    email = email_from_query(user_email)
+
+    try:
+        conversation = conversation_service.get_user_conversation(
+            db, conversation_id, email
+        )
+
+        if conversation is None:
+            raise CONVERSATION_NOT_FOUND
+
+        return conversation_service.conversation_details(conversation)
+
+    except SQLAlchemyError:
+        raise DATABASE_ERROR
