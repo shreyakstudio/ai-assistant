@@ -1,9 +1,14 @@
+
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
+
 from services.gemini_service import get_response, get_triage_result
-from tools.support_tools import get_support_team
-app = FastAPI()
+
+
+app = FastAPI(title="Intelligent Support Triage Agent")
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:3000"],
@@ -12,10 +17,19 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
 class ChatRequest(BaseModel):
     message: str
 
+    @field_validator("message")
+    @classmethod
+    def validate_message(cls, value):
+        value = value.strip()
 
+        if not value:
+            raise ValueError("Message cannot be empty.")
+
+        return value
 
 
 @app.get("/")
@@ -36,15 +50,13 @@ def chat(request: ChatRequest):
         )
 
 
-
 @app.post("/triage")
 def triage(request: ChatRequest):
     try:
-        result = get_triage_result(request.message)
+        result, assigned_team = get_triage_result(request.message)
 
         result_dict = result.model_dump()
-
-        result_dict["assigned_team"] = get_support_team(result.category)
+        result_dict["assigned_team"] = assigned_team
 
         return result_dict
 
