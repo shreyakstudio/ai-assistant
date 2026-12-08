@@ -1,10 +1,19 @@
 
 import os
 import json
+import logging
 import re
+import time
 
 from dotenv import load_dotenv
-from groq import Groq
+from groq import (
+    APIConnectionError,
+    APIStatusError,
+    APITimeoutError,
+    Groq,
+    InternalServerError,
+    RateLimitError,
+)
 
 from schemas import RoutingDecision, TriageResult
 from tools.support_tools import get_priority_guidance, get_support_team
@@ -17,14 +26,109 @@ api_key = os.getenv("GROQ_API_KEY")
 if not api_key:
     raise RuntimeError("GROQ_API_KEY is missing from the environment.")
 
-client = Groq(api_key=api_key)
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------
+# Time limits for Groq calls
+# ---------------------------------------------------------------
+
+# One Groq request may take at most this long
+GROQ_TIMEOUT_SECONDS = 15.0
+
+# A failed request (network error, timeout, rate limit, server error)
+# is retried at most this many times, after a short pause. The SDK's
+# own retries are switched off: they can wait up to a minute when Groq
+# asks for it, which would break the time budget below.
+GROQ_MAX_RETRIES = 1
+GROQ_RETRY_DELAY_SECONDS = 1.0
+
+# A whole triage (classification + routing agent) must finish within
+# this time. The Next.js server waits longer than this (lib/backend.ts),
+# so a request is never abandoned there while it is still running here.
+TRIAGE_TIME_BUDGET_SECONDS = 40.0
+CHAT_TIME_BUDGET_SECONDS = 30.0
+
+# Do not start a Groq call with less time than this left
+MIN_CALL_SECONDS = 2.0
+
+client = Groq(api_key=api_key, timeout=GROQ_TIMEOUT_SECONDS, max_retries=0)
 
 MODEL = "openai/gpt-oss-20b"
 
+# Replaced in tests, so no test has to wait
+_now = time.monotonic
+_sleep = time.sleep
+
+
+class AITimeoutError(RuntimeError):
+    """The AI service did not answer within the time budget."""
+
+
+def error_name(error: Exception) -> str:
+    """
+    A safe description of an error for the logs: its type and, for Groq
+    API errors, the HTTP status. Never the message text, which can
+    contain the customer's message or the AI's output.
+    """
+
+    if isinstance(error, APIStatusError):
+        return f"{type(error).__name__} (HTTP {error.status_code})"
+
+    return type(error).__name__
+
+
+def deadline_after(seconds: float) -> float:
+    return _now() + seconds
+
+
+def create_completion(deadline: float, **kwargs):
+    """
+    One Groq chat completion that respects the deadline: each attempt
+    gets at most GROQ_TIMEOUT_SECONDS and never more than the time left.
+    Raises AITimeoutError when there is not enough time left.
+    """
+
+    for attempt in range(GROQ_MAX_RETRIES + 1):
+        remaining = deadline - _now()
+
+        if remaining < MIN_CALL_SECONDS:
+            raise AITimeoutError("The AI time budget was used up.")
+
+        try:
+            return client.chat.completions.create(
+                timeout=min(GROQ_TIMEOUT_SECONDS, remaining), **kwargs
+            )
+
+        # APIConnectionError includes timeouts
+        except (APIConnectionError, RateLimitError,
+                InternalServerError) as error:
+            no_time_for_retry = (
+                deadline - _now()
+                < GROQ_RETRY_DELAY_SECONDS + MIN_CALL_SECONDS
+            )
+
+            if attempt == GROQ_MAX_RETRIES:
+                raise
+
+            if no_time_for_retry:
+                raise AITimeoutError(
+                    "No time left to retry the AI request.") from error
+
+            logger.warning("Groq request failed (%s); retrying once.",
+                           error_name(error))
+            _sleep(GROQ_RETRY_DELAY_SECONDS)
+
+
+def is_timeout(error: Exception) -> bool:
+    return isinstance(error, (AITimeoutError, APITimeoutError))
+
 
 def get_response(message: str):
+    deadline = deadline_after(CHAT_TIME_BUDGET_SECONDS)
+
     try:
-        response = client.chat.completions.create(
+        response = create_completion(
+            deadline,
             model=MODEL,
             messages=[
                 {"role": "user", "content": message}
@@ -41,7 +145,11 @@ def get_response(message: str):
         return answer
 
     except Exception as e:
-        print("GROQ CHAT ERROR:", repr(e))
+        logger.error("Groq chat request failed: %s", error_name(e))
+
+        if is_timeout(e):
+            raise AITimeoutError("Groq chat request timed out.") from e
+
         raise RuntimeError("Groq request failed.") from e
 
 
@@ -375,11 +483,12 @@ def run_tool(tool_name: str, arguments_text: str, expected_category: str) -> dic
     try:
         return {"result": AVAILABLE_TOOLS[tool_name](category)}
     except Exception as e:
-        print("TOOL ERROR:", tool_name, repr(e))
+        logger.error("Tool %s failed: %s", tool_name, error_name(e))
         return {"error": f"{tool_name} failed to run."}
 
 
-def run_routing_agent(message: str, result: TriageResult):
+def run_routing_agent(message: str, result: TriageResult,
+                      deadline: float | None = None):
     """
     A small, bounded tool-calling loop:
 
@@ -390,8 +499,12 @@ def run_routing_agent(message: str, result: TriageResult):
        MAX_AGENT_STEPS.
 
     Returns (assigned_team, priority, tools_used).
-    Raises RuntimeError if the agent does not finish correctly.
+    Raises RuntimeError if the agent does not finish correctly, including
+    AITimeoutError when the deadline is reached.
     """
+
+    if deadline is None:
+        deadline = deadline_after(TRIAGE_TIME_BUDGET_SECONDS)
 
     messages = [
         {"role": "system", "content": AGENT_PROMPT},
@@ -411,7 +524,8 @@ def run_routing_agent(message: str, result: TriageResult):
 
     for step in range(MAX_AGENT_STEPS):
 
-        response = client.chat.completions.create(
+        response = create_completion(
+            deadline,
             model=MODEL,
             messages=messages,
             tools=TOOL_DEFINITIONS,
@@ -565,6 +679,9 @@ def get_triage_result(message: str, history: list | None = None,
 
     history = history or []
     policy_chunks = policy_chunks or []
+
+    # The classification and the routing agent share one time budget
+    deadline = deadline_after(TRIAGE_TIME_BUDGET_SECONDS)
     policy_context = "\n\n".join(chunk["content"] for chunk in policy_chunks)
 
     try:
@@ -643,7 +760,8 @@ def get_triage_result(message: str, history: list | None = None,
 
         prompt += MEMORY_INSTRUCTIONS + build_policy_prompt(policy_chunks)
 
-        classification = client.chat.completions.create(
+        classification = create_completion(
+            deadline,
             model=MODEL,
             messages=[
                 {"role": "system", "content": prompt},
@@ -672,13 +790,15 @@ def get_triage_result(message: str, history: list | None = None,
 
         try:
             assigned_team, agent_priority, tools_used = run_routing_agent(
-                message, result
+                message, result, deadline
             )
             result.priority = agent_priority
             routing_method = "ai_agent"
 
+        # Includes running out of time: the Python mapping needs no AI
         except Exception as e:
-            print("ROUTING AGENT FALLBACK:", repr(e))
+            logger.warning("Routing agent fell back to Python routing: %s",
+                           error_name(e))
             assigned_team = get_support_team(result.category)
             tools_used = []
             routing_method = "python_fallback"
@@ -705,5 +825,9 @@ def get_triage_result(message: str, history: list | None = None,
         return result, assigned_team, routing_method, tools_used
 
     except Exception as e:
-        print("GROQ TRIAGE ERROR:", repr(e))
+        logger.error("Groq triage request failed: %s", error_name(e))
+
+        if is_timeout(e):
+            raise AITimeoutError("Groq triage request timed out.") from e
+
         raise RuntimeError("Groq triage request failed.") from e

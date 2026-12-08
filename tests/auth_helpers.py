@@ -134,3 +134,9 @@ def start_api_auth(test_case):
 
     patcher = auth_environment(staff_emails=API_STAFF_EMAILS)
     test_case.addCleanup(patcher.stop)
+
+    # Each test starts with empty per-user rate limits and saved results
+    import main
+
+    main.reset_request_controls()
+    test_case.addCleanup(main.reset_request_controls)

@@ -54,6 +54,7 @@ ai-assistant/
 ├── main.py                      # FastAPI app and API endpoints
 ├── auth.py                      # Backend token check (get_current_staff_email)
 ├── email_utils.py               # Email normalization shared by the backend
+├── request_control.py           # Per-user rate limits and safe retries (in memory)
 ├── schemas.py                   # Pydantic models (TriageResult, RoutingDecision)
 ├── database.py                  # SQLAlchemy engine, sessions, get_db()
 ├── models.py                    # Database tables (8 tables)
@@ -74,6 +75,8 @@ ai-assistant/
 └── frontend/                    # Next.js app
     ├── auth.ts                  # Auth.js: Google sign-in, STAFF_EMAILS rule
     ├── proxy.ts                 # Redirects signed-out visitors to sign-in
+    ├── instrumentation.ts       # Checks the server settings at startup
+    ├── next.config.ts           # Security headers
     ├── app/page.tsx             # Server page: session + allowlist check
     ├── app/triage-app.tsx       # The triage UI (client component)
     ├── app/api/auth/            # Auth.js sign-in/out routes
@@ -81,6 +84,7 @@ ai-assistant/
     ├── lib/backend.ts           # Session check, token, forwarding
     ├── lib/backend-token.ts     # Signs the 60-second backend token
     ├── lib/staff.ts             # Allowlist and email rules
+    ├── lib/config.ts            # Startup settings check
     ├── tests/                   # Frontend unit tests (npm test)
     └── .env.example             # Frontend variable names, no secrets
 ```
@@ -373,13 +377,15 @@ with the Refund Policy retrieved:
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET  | `/` | Health check (public) |
-| POST | `/chat` | General AI chat (Month 1) — **token required** |
+| GET  | `/` | Liveness check (public) |
+| GET  | `/health/ready` | Readiness check (public): 200 `{"status": "ready"}` when the database answers, else 503 |
+| POST | `/chat` | General AI chat (Month 1) — **development only** (`APP_ENV=development`), **token required** |
 | POST | `/triage` | Triage, memory, RAG and saving (see below) — **token required** |
 | GET  | `/conversations` | The signed-in staff member's conversations, most recent first — **token required** |
 | GET  | `/conversations/{id}` | Messages and tickets of one conversation (404 if not theirs) — **token required** |
 
-Every endpoint except `/` needs `Authorization: Bearer <token>` (see
+Every endpoint except `/` and `/health/ready` needs
+`Authorization: Bearer <token>` (see
 [Authentication](#authentication)). The user is taken **only** from the
 verified token; the API has no `user_email` field or query parameter.
 
@@ -387,8 +393,16 @@ verified token; the API has no `user_email` field or query parameter.
 
 ```json
 { "message": "When will my approved refund arrive?",
-  "conversation_id": 12 }
+  "conversation_id": 12,
+  "request_id": "3f1c2a9e-5b7d-4c1e-9a0b-2d4e6f8a1b3c" }
 ```
+
+- `message`: 1–4000 characters (after trimming).
+- `conversation_id` (optional): continue one of your conversations.
+- `request_id` (optional UUID): the page creates one per message and sends
+  it again when the same message is retried. A retry of a request that
+  already finished returns the **same** result instead of creating a second
+  ticket; a retry while it is still running gets 409.
 
 Unknown fields are rejected with 422, including the old `user_email` field,
 so an outdated client fails clearly instead of being trusted.
@@ -415,13 +429,45 @@ Example response:
 ```
 
 Errors: **401** missing, invalid or expired token; **403** the token's email
-is not in `STAFF_EMAILS`; **422** invalid input (empty message, unknown
-field such as `user_email`, `conversation_id` not a positive number);
-**404** conversation not found or not the signed-in user's; **502**
-the AI service failed (nothing is saved); **503** the database is unavailable
-or not seeded.
+is not in `STAFF_EMAILS`; **422** invalid input (empty or too long message,
+unknown field such as `user_email`, `conversation_id` not a positive
+number, `request_id` not a UUID or reused for another message); **404**
+conversation not found or not the signed-in user's; **409** the same
+request is still being processed; **429** too many requests (see
+`Retry-After`); **502** the AI service failed; **503** the database is
+unavailable or not set up; **504** the AI service took too long. Nothing is
+saved on 502 or 504, so the message can simply be sent again. Error
+messages are generic: setup details are only written to the server log.
 
-Interactive API docs: `http://127.0.0.1:8000/docs`.
+Interactive API docs (`/docs`, `/redoc`, `/openapi.json`) are served only
+when `APP_ENV=development`: `http://127.0.0.1:8000/docs`.
+
+### Reliability and abuse protection
+
+- **Groq time limits** (`services/ai_service.py`): each request may take at
+  most 15 seconds and is retried at most once (network error, timeout, rate
+  limit or server error). A whole triage has a 40-second budget; if the
+  routing agent runs out of time, the Python team mapping is used; if the
+  classification cannot finish, the API answers 504. The Next.js server
+  waits 60 seconds, longer than this budget.
+- **Rate limits** (`request_control.py`): 10 triage requests and 10 chat
+  requests per staff member per minute (429 with `Retry-After`).
+- **No duplicate tickets on retry**: see `request_id` above.
+- Rate-limit counts and saved results are kept **in memory** in the
+  backend process. This suits one backend instance (a single free-tier
+  server). They reset when the server restarts, and several instances
+  would each keep their own.
+- **Logs** never contain customer messages, AI output, tokens or secrets:
+  errors are logged by type (and HTTP status) only.
+- **Security headers** (`frontend/next.config.ts`): Content Security
+  Policy, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`,
+  `Referrer-Policy`, `Permissions-Policy` and HSTS on every page and route.
+- **Startup checks**: the backend refuses to start without valid auth
+  settings; the frontend (`frontend/instrumentation.ts`) exits at startup
+  if a required setting is missing or invalid, naming the setting but never
+  its value. The embedding model is loaded once at startup in the
+  background and kept in memory; after a failed load it is not retried for
+  60 seconds.
 
 ---
 
@@ -528,6 +574,8 @@ describe an issue.
 | `TEST_DATABASE_URL` | For database tests | Test database; its name must end in `_test` |
 | `BACKEND_JWT_SECRET` | Yes | Verifies the 60-second tokens from the Next.js server; at least 32 bytes; must differ from the frontend's `AUTH_SECRET` |
 | `STAFF_EMAILS` | Yes | Comma-separated list of approved staff emails |
+| `APP_ENV` | No | `development` turns on the API docs and `/chat`. Anything else (or unset) means production: both are off |
+| `EMBEDDING_CACHE_DIR` | No | Where the embedding model is stored; default `.fastembed_cache`. Point it to a persistent disk on a host so the model is not downloaded after every restart |
 
 Values live in `.env`, which is ignored by Git. Never commit it.
 
@@ -575,7 +623,8 @@ python -m unittest discover tests -v
 | `test_grounding.py` | Policy context in the prompt, timeline grounding, completed-action claims, API sources |
 | `test_auth.py` | Token verification (claims, algorithm, expiry, skew, secrets), settings validation, 401/403 |
 | `test_triage.py` (`ProtectedEndpointTests`) | Every endpoint requires a token; unapproved email → 403; identity only from the token |
-| `test_conversations.py` | Also: no cross-user access to history, detail or continuing a conversation |
+| `test_conversations.py` | Also: no cross-user access to history, detail or continuing a conversation; a retried request saves one ticket |
+| `test_reliability.py` | Groq timeouts, retry limit and time budget (504), safe retries (`request_id`), rate limits, message length, docs and `/chat` off in production, logs without customer text, readiness, embedding model loading |
 
 Frontend tests (no network, dummy secrets):
 
@@ -583,7 +632,8 @@ Frontend tests (no network, dummy secrets):
 cd frontend && npm test
 ```
 
-They cover the sign-in allowlist rule (verified Google email on
+They cover the startup settings check (`lib/config.ts`), the security
+headers (`next.config.ts`), the sign-in allowlist rule (verified Google email on
 `STAFF_EMAILS` only) and the backend token (claims, 60-second expiry,
 secret checks). One test also verifies a frontend-made token with the real
 `auth.py` when the backend `venv` exists.
@@ -610,6 +660,12 @@ cd frontend && npm test && npm run build && npm run lint
 - **Later (not implemented):** deployment, roles, audit logging.
 
 ## Known limitations
+
+- Rate limits and retry protection are kept in memory in one backend
+  process: they reset on restart and are not shared between several
+  instances (see [Reliability and abuse protection](#reliability-and-abuse-protection)).
+- The Content Security Policy allows inline scripts (`'unsafe-inline'`),
+  which Next.js needs without a per-request nonce.
 
 - Access is all-or-nothing: every approved staff member has the same
   permissions (no roles), and each sees only their own conversations.

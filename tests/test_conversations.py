@@ -151,6 +151,30 @@ class ConversationPersistenceTests(unittest.TestCase):
             select(func.count()).select_from(self.models.User)
             .where(self.models.User.email == email))
 
+    # Safe retries and readiness (real database)
+
+    def test_retry_with_the_same_request_id_saves_one_ticket(self):
+        import uuid
+
+        tickets_before = self.count(self.models.Ticket)
+        messages_before = self.count(self.models.Message)
+        request_id = str(uuid.uuid4())
+
+        first = self.triage(request_id=request_id)
+        retry = self.triage(request_id=request_id)
+
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(retry.json()["ticket_id"], first.json()["ticket_id"])
+        self.assertEqual(self.count(self.models.Ticket), tickets_before + 1)
+        self.assertEqual(self.count(self.models.Message), messages_before + 2)
+        self.assertEqual(self.mock_ai.call_count, 1)
+
+    def test_readiness_with_the_test_database(self):
+        response = self.client.get("/health/ready")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"status": "ready"})
+
     # User identification
 
     def test_new_email_creates_user_and_same_email_reuses_it(self):
@@ -327,10 +351,16 @@ class ConversationPersistenceTests(unittest.TestCase):
         self.mock_ai.return_value = fake_triage(team="Team Not In Database")
         before = self.count(self.models.User)
 
-        response = self.triage(email="alice@example.com")
+        with self.assertLogs("main", level="ERROR") as logs:
+            response = self.triage(email="alice@example.com")
 
         self.assertEqual(response.status_code, 503)
-        self.assertIn("seed_db.py", response.json()["detail"])
+
+        # The user gets a generic message; the setup hint is only logged
+        detail = response.json()["detail"]
+        self.assertNotIn("seed_db", detail)
+        self.assertIn("temporarily unavailable", detail)
+        self.assertIn("seed_db.py", "\n".join(logs.output))
         self.assertEqual(self.count(self.models.User), before)
 
     # Reading conversations

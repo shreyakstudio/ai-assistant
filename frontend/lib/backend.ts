@@ -19,8 +19,11 @@ import { isStaffEmail, normalizeEmail } from "@/lib/staff";
 
 const DEFAULT_BACKEND_URL = "http://127.0.0.1:8000";
 
-// Triage can call the AI several times; give it time, but not forever
-const BACKEND_TIMEOUT_MS = 90_000;
+// The backend gives a whole triage at most 40 seconds of AI time
+// (TRIAGE_TIME_BUDGET_SECONDS in services/ai_service.py). Wait a little
+// longer than that, so a request is not abandoned here while the backend
+// is still working on it.
+const BACKEND_TIMEOUT_MS = 60_000;
 
 function jsonError(status: number, detail: string): Response {
   return Response.json({ detail }, { status });
@@ -127,8 +130,16 @@ export async function forwardToBackend(
     return jsonError(502, "The support service returned an invalid response.");
   }
 
-  return new Response(await response.text(), {
-    status: response.status,
-    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
-  });
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    "Cache-Control": "no-store",
+  };
+
+  // Tells the browser how long to wait after a rate limit (429)
+  const retryAfter = response.headers.get("retry-after");
+  if (retryAfter && /^\d{1,5}$/.test(retryAfter)) {
+    headers["Retry-After"] = retryAfter;
+  }
+
+  return new Response(await response.text(), { status: response.status, headers });
 }

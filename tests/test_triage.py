@@ -91,6 +91,10 @@ class MockedAITestCase(unittest.TestCase):
         start_api_auth(self)
         self.headers = staff_headers("alice@example.com")
 
+        # /chat is a development-only endpoint (start_api_auth restores
+        # the environment after each test)
+        os.environ["APP_ENV"] = "development"
+
         # Saving is tested against the test database in
         # tests/test_conversations.py; here it returns fixed ids.
         save_patcher = patch.object(main.conversation_service, "save_triage",

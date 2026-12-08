@@ -1,16 +1,35 @@
 
+import logging
+import os
+import threading
 from contextlib import asynccontextmanager
+from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 import auth
 from auth import get_current_staff_email
 from database import get_db
-from services import conversation_service, rag_service
-from services.ai_service import get_response, get_triage_result
+from request_control import IdempotencyStore, RateLimiter, request_fingerprint
+from services import conversation_service, embedding_service, rag_service
+from services.ai_service import AITimeoutError, get_response, get_triage_result
+
+logger = logging.getLogger(__name__)
+
+
+def is_development() -> bool:
+    """
+    APP_ENV=development turns on the developer-only features (the API
+    docs and /chat). Anything else, including no value, is treated as
+    production, so a forgotten setting fails safe.
+    """
+
+    return os.getenv("APP_ENV", "").strip().lower() == "development"
 
 
 @asynccontextmanager
@@ -18,14 +37,41 @@ async def lifespan(app: FastAPI):
     # Refuse to start if BACKEND_JWT_SECRET or STAFF_EMAILS are missing
     # or invalid. The error names the setting, never its value.
     auth.load_auth_settings()
+
+    # Application logs go to stderr with a timestamp (no-op if the
+    # server already configured logging). They never contain customer
+    # messages, tokens or secrets.
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+
+    # Load the embedding model in the background, so the first request
+    # does not wait for it and it is not loaded again later
+    threading.Thread(target=embedding_service.warm_up,
+                     name="embedding-warm-up", daemon=True).start()
     yield
 
 
-app = FastAPI(title="Intelligent Support Triage Agent", lifespan=lifespan)
+# The interactive docs and the OpenAPI schema describe the whole API, so
+# they are only served in development
+_DEV = is_development()
+
+app = FastAPI(
+    title="Intelligent Support Triage Agent",
+    lifespan=lifespan,
+    docs_url="/docs" if _DEV else None,
+    redoc_url="/redoc" if _DEV else None,
+    openapi_url="/openapi.json" if _DEV else None,
+)
 
 # No CORS middleware: browsers never call this API directly. The Next.js
 # server calls it, with a short-lived signed token for the signed-in
 # staff member (see auth.py).
+
+
+# Longest customer message accepted (characters, after trimming)
+MAX_MESSAGE_CHARS = 4000
 
 
 class ChatRequest(BaseModel):
@@ -42,6 +88,11 @@ class ChatRequest(BaseModel):
         if not value:
             raise ValueError("Message cannot be empty.")
 
+        if len(value) > MAX_MESSAGE_CHARS:
+            raise ValueError(
+                f"Message is too long (at most {MAX_MESSAGE_CHARS} characters)."
+            )
+
         return value
 
 
@@ -52,6 +103,10 @@ class TriageRequest(ChatRequest):
     """
 
     conversation_id: int | None = Field(default=None, gt=0)
+
+    # Chosen by the browser for each new message and sent again when the
+    # same message is retried, so a retry never creates a second ticket
+    request_id: UUID | None = None
 
 
 DATABASE_ERROR = HTTPException(
@@ -64,18 +119,96 @@ CONVERSATION_NOT_FOUND = HTTPException(
     detail="Conversation not found."
 )
 
+SERVICE_UNAVAILABLE = HTTPException(
+    status_code=503,
+    detail="The support service is temporarily unavailable. "
+           "Please try again later."
+)
+
+# ---------------------------------------------------------------
+# Per-user limits (one backend process; see request_control.py)
+# ---------------------------------------------------------------
+
+TRIAGE_RATE_LIMIT = RateLimiter(limit=10, window_seconds=60)
+CHAT_RATE_LIMIT = RateLimiter(limit=10, window_seconds=60)
+TRIAGE_RESULTS = IdempotencyStore(ttl_seconds=600, max_entries=1000)
+
+
+def reset_request_controls():
+    """Forget all counts and saved results (used by the tests)."""
+
+    TRIAGE_RATE_LIMIT.reset()
+    CHAT_RATE_LIMIT.reset()
+    TRIAGE_RESULTS.reset()
+
+
+def enforce_rate_limit(limiter: RateLimiter, email: str):
+    retry_after = limiter.check(email)
+
+    if retry_after is not None:
+        logger.warning("Rate limit reached for a staff member.")
+        raise HTTPException(
+            status_code=429,
+            detail="Too many requests. Please wait a moment and try again.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
+def triage_user(email: str = Depends(get_current_staff_email)) -> str:
+    """The signed-in staff member, within their triage rate limit."""
+
+    enforce_rate_limit(TRIAGE_RATE_LIMIT, email)
+    return email
+
+
+def chat_enabled():
+    """/chat is a development-only tool: the page does not use it."""
+
+    if not is_development():
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+def chat_user(email: str = Depends(get_current_staff_email)) -> str:
+    enforce_rate_limit(CHAT_RATE_LIMIT, email)
+    return email
+
+
+AI_TIMEOUT = HTTPException(
+    status_code=504,
+    detail="The AI service took too long to respond. Please try again."
+)
+
 
 @app.get("/")
 def home():
     return {"message": "AI Assistant is running!"}
 
 
-@app.post("/chat")
+@app.get("/health/ready")
+def readiness(db: Session = Depends(get_db)):
+    """
+    Public readiness check for the hosting platform: is the database
+    reachable? Gives no details about the failure.
+    """
+
+    try:
+        db.execute(text("SELECT 1"))
+    except SQLAlchemyError as error:
+        logger.error("Readiness check failed: %s", type(error).__name__)
+        return JSONResponse(status_code=503, content={"status": "not ready"})
+
+    return {"status": "ready"}
+
+
+@app.post("/chat", dependencies=[Depends(chat_enabled)])
 def chat(request: ChatRequest,
-         email: str = Depends(get_current_staff_email)):
+         email: str = Depends(chat_user)):
     try:
         response = get_response(request.message)
         return {"response": response}
+
+    except AITimeoutError:
+        raise AI_TIMEOUT
 
     except RuntimeError:
         raise HTTPException(
@@ -86,8 +219,48 @@ def chat(request: ChatRequest,
 
 @app.post("/triage")
 def triage(request: TriageRequest,
-           email: str = Depends(get_current_staff_email),
+           email: str = Depends(triage_user),
            db: Session = Depends(get_db)):
+
+    if request.request_id is None:
+        return run_triage(request, email, db)
+
+    # A retry of a request that already finished returns the same result,
+    # so no second ticket is created. The key includes the email, so one
+    # user can never receive another user's result.
+    key = (email, str(request.request_id))
+    fingerprint = request_fingerprint(request.message,
+                                      request.conversation_id)
+    state, saved_result = TRIAGE_RESULTS.begin(key, fingerprint)
+
+    if state == TRIAGE_RESULTS.DONE:
+        return saved_result
+
+    if state == TRIAGE_RESULTS.IN_PROGRESS:
+        raise HTTPException(
+            status_code=409,
+            detail="This message is still being processed. "
+                   "Please wait a moment and try again."
+        )
+
+    if state == TRIAGE_RESULTS.MISMATCH:
+        raise HTTPException(
+            status_code=422,
+            detail="This request_id was already used for a different message."
+        )
+
+    try:
+        result = run_triage(request, email, db)
+    except BaseException:
+        # Nothing was saved: the same request may be tried again
+        TRIAGE_RESULTS.abandon(key)
+        raise
+
+    TRIAGE_RESULTS.complete(key, result)
+    return result
+
+
+def run_triage(request: TriageRequest, email: str, db: Session) -> dict:
 
     # Conversation memory: a new conversation starts with no history.
     history = []
@@ -132,6 +305,10 @@ def triage(request: TriageRequest,
         result_dict["routing_method"] = routing_method
         result_dict["tools_used"] = tools_used
 
+    # Nothing has been saved yet, so the user can simply try again
+    except AITimeoutError:
+        raise AI_TIMEOUT
+
     except RuntimeError:
         raise HTTPException(
             status_code=502,
@@ -156,12 +333,13 @@ def triage(request: TriageRequest,
         raise CONVERSATION_NOT_FOUND
 
     except conversation_service.DatabaseNotReadyError:
-        raise HTTPException(
-            status_code=503,
-            detail="The database has not been set up. Run seed_db.py."
-        )
+        # The fix is for the operator, not the user
+        logger.error("Support categories or teams are missing: "
+                     "run seed_db.py for this database.")
+        raise SERVICE_UNAVAILABLE
 
-    except SQLAlchemyError:
+    except SQLAlchemyError as error:
+        logger.error("Saving the triage failed: %s", type(error).__name__)
         raise DATABASE_ERROR
 
     result_dict["ticket_id"] = ticket_id

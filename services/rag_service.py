@@ -10,6 +10,7 @@ Three parts:
 3. Retrieval: embed the customer's message and find the closest chunks.
 """
 
+import logging
 import re
 from pathlib import Path
 
@@ -22,6 +23,8 @@ from services import embedding_service
 
 
 KNOWLEDGE_BASE_DIR = Path(__file__).resolve().parent.parent / "knowledge_base"
+
+logger = logging.getLogger(__name__)
 
 SOURCE_LABEL = "Fictional sample policy"
 
@@ -266,7 +269,8 @@ def find_policy_context(session: Session, query: str,
 
     except (embedding_service.EmbeddingUnavailableError,
             SQLAlchemyError) as error:
-        print("RAG RETRIEVAL UNAVAILABLE:", type(error).__name__)
+        logger.warning("Policy retrieval unavailable: %s",
+                       type(error).__name__)
 
         try:
             session.rollback()

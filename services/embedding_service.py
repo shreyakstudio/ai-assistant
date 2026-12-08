@@ -11,37 +11,87 @@ downloaded once (about 65 MB) into the .fastembed_cache folder and then
 works offline. No paid embedding service is used.
 """
 
+import logging
+import os
+import threading
+import time
 from pathlib import Path
 
 from models import EMBEDDING_DIMENSIONS
 
+logger = logging.getLogger(__name__)
 
 MODEL_NAME = "BAAI/bge-small-en-v1.5"
 
-CACHE_DIR = Path(__file__).resolve().parent.parent / ".fastembed_cache"
+# EMBEDDING_CACHE_DIR can point to a persistent disk on a hosting
+# platform, so the model is not downloaded again after every restart
+CACHE_DIR = Path(
+    os.getenv("EMBEDDING_CACHE_DIR")
+    or Path(__file__).resolve().parent.parent / ".fastembed_cache"
+)
 
-# The model is loaded the first time it is needed, not at import time
+# After a failed load, wait this long before trying (and possibly
+# downloading) again, instead of retrying on every request
+LOAD_RETRY_SECONDS = 60.0
+
+# The model is loaded once per process (at startup by warm_up(), or on
+# first use) and then kept in memory
 _model = None
+_last_failure = None
+_load_lock = threading.Lock()
+_clock = time.monotonic
 
 
 class EmbeddingUnavailableError(Exception):
     """The embedding model could not be loaded or used."""
 
 
+def _load_model():
+    from fastembed import TextEmbedding
+
+    return TextEmbedding(MODEL_NAME, cache_dir=str(CACHE_DIR))
+
+
 def get_model():
-    global _model
+    global _model, _last_failure
 
-    if _model is None:
+    if _model is not None:
+        return _model
+
+    # Only one thread loads the model; the others wait and reuse it
+    with _load_lock:
+        if _model is not None:
+            return _model
+
+        if (_last_failure is not None
+                and _clock() - _last_failure < LOAD_RETRY_SECONDS):
+            raise EmbeddingUnavailableError(
+                f"The embedding model {MODEL_NAME} is not available."
+            )
+
         try:
-            from fastembed import TextEmbedding
-
-            _model = TextEmbedding(MODEL_NAME, cache_dir=str(CACHE_DIR))
+            _model = _load_model()
+            _last_failure = None
         except Exception as error:
+            _last_failure = _clock()
+            logger.error("Could not load the embedding model: %s",
+                         type(error).__name__)
             raise EmbeddingUnavailableError(
                 f"Could not load the embedding model {MODEL_NAME}."
             ) from error
 
     return _model
+
+
+def warm_up():
+    """Load the model at startup. Failures are logged, never raised."""
+
+    try:
+        get_model()
+        logger.info("Embedding model loaded.")
+    except EmbeddingUnavailableError:
+        logger.warning("Embedding model not loaded at startup; policy "
+                       "lookup will be unavailable until it loads.")
 
 
 def _to_list(vector) -> list[float]:

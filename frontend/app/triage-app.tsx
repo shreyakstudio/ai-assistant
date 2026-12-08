@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 
 // The browser only talks to this app's own server routes. They check the
@@ -8,6 +8,9 @@ import ReactMarkdown from "react-markdown";
 // a short-lived signed token. The backend address and secret never
 // reach the browser.
 const API_BASE = "/api/backend";
+
+// Same limit as MAX_MESSAGE_CHARS in the backend (main.py)
+const MAX_MESSAGE_CHARS = 4000;
 const SIGN_IN_PATH = "/api/auth/signin";
 
 type Source = {
@@ -91,6 +94,11 @@ export default function TriageApp({
     useState<ConversationDetails | null>(null);
   const [authProblem, setAuthProblem] = useState<AuthProblem>(null);
 
+  // The id of the last message that did not succeed. Sending the same
+  // message again reuses it, so the backend returns the first result
+  // instead of creating a second ticket (for example after a timeout).
+  const unfinishedRequest = useRef<{ key: string; id: string } | null>(null);
+
   // 401: the session ended. 403: the email is no longer approved.
   const handleError = useCallback((err: unknown, fallback: string) => {
     if (err instanceof ApiError && err.status === 401) {
@@ -145,6 +153,13 @@ export default function TriageApp({
     if (!message.trim() || loading) return;
 
     const userMessage = message.trim();
+    const conversationId = activeConversation?.id ?? null;
+
+    const key = `${conversationId ?? "new"}:${userMessage}`;
+    if (unfinishedRequest.current?.key !== key) {
+      unfinishedRequest.current = { key, id: crypto.randomUUID() };
+    }
+    const requestId = unfinishedRequest.current.id;
 
     setLoading(true);
     setError("");
@@ -158,11 +173,13 @@ export default function TriageApp({
         },
         body: JSON.stringify({
           message: userMessage,
-          conversation_id: activeConversation?.id ?? null,
+          conversation_id: conversationId,
+          request_id: requestId,
         }),
       });
 
       const data = await readJson<TriageResult>(res);
+      unfinishedRequest.current = null;
       setMessage("");
       setResult(data);
 
@@ -326,6 +343,7 @@ export default function TriageApp({
               : "Describe the customer's support issue..."
           }
           rows={4}
+          maxLength={MAX_MESSAGE_CHARS}
           className="mb-4 w-full rounded-xl border p-4 outline-none focus:ring-2 focus:ring-blue-500"
         />
 
