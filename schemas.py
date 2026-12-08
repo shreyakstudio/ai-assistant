@@ -25,3 +25,15 @@ class TriageResult(BaseModel):
     suggested_response: str = Field(
         description="A helpful response suggested for the support agent."
     )
+
+
+class RoutingDecision(BaseModel):
+    """The final answer from the AI routing agent."""
+
+    assigned_team: str
+
+    priority: Literal[
+        "Low",
+        "Medium",
+        "High"
+    ]
