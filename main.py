@@ -1,6 +1,4 @@
 
-import re
-
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -8,6 +6,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from database import get_db
+from email_utils import EMAIL_PATTERN, normalize_email  # noqa: F401
 from services import conversation_service, rag_service
 from services.ai_service import get_response, get_triage_result
 
@@ -40,18 +39,8 @@ class ChatRequest(BaseModel):
 
 # Email is only used to identify a user in this local prototype.
 # It is NOT authentication and NOT secure multi-user access.
-EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-
-
-def normalize_email(value: str) -> str:
-    """Trim and lowercase an email, and check its basic format."""
-
-    value = value.strip().lower()
-
-    if len(value) > 320 or not EMAIL_PATTERN.match(value):
-        raise ValueError("Please provide a valid email address.")
-
-    return value
+# EMAIL_PATTERN and normalize_email live in email_utils.py so that
+# auth.py can use the same rules without importing this file.
 
 
 class TriageRequest(ChatRequest):

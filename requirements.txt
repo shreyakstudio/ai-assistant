@@ -37,3 +37,4 @@ SQLAlchemy==2.1.10
 psycopg[binary]==3.3.9
 pgvector==0.5.1
 fastembed==0.9.1
+PyJWT==2.15.1

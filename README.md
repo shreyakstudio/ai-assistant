@@ -428,8 +428,15 @@ Open `http://localhost:3000`, enter an email and describe an issue.
 | `GROQ_API_KEY` | Yes | Groq API key |
 | `DATABASE_URL` | Yes | Development database, e.g. `postgresql+psycopg://localhost/support_triage` |
 | `TEST_DATABASE_URL` | For database tests | Test database; its name must end in `_test` |
+| `BACKEND_JWT_SECRET` | For authentication (Month 4) | Verifies the 60-second tokens from the Next.js server; at least 32 bytes; must differ from the frontend's `AUTH_SECRET` |
+| `STAFF_EMAILS` | For authentication (Month 4) | Comma-separated list of approved staff emails |
 
 Values live in `.env`, which is ignored by Git. Never commit it.
+
+> **Month 4 status:** `auth.py` contains the token check
+> (`get_current_staff_email`), but it is **not attached to any endpoint
+> yet**. Until it is, the email limitation described at the top of this
+> file still applies.
 
 ---
 
