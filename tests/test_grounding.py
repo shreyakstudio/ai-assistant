@@ -12,6 +12,7 @@ The Groq client and retrieval are mocked; no database is used.
 
 import json
 import os
+import sys
 import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -19,6 +20,9 @@ from unittest.mock import MagicMock, patch
 os.environ.setdefault("GROQ_API_KEY", "test-key-not-real")
 
 import services.ai_service as ai_service  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from auth_helpers import staff_headers, start_api_auth  # noqa: E402
 
 
 REFUND_CHUNK = {
@@ -194,10 +198,17 @@ class ApiSourcesTests(unittest.TestCase):
 
         self.main = main
         self.client = TestClient(main.app)
+        start_api_auth(self)
 
-        # No database: retrieval is mocked and no email is sent
+        # No database: retrieval is mocked, and saving (tested in
+        # tests/test_conversations.py) returns fixed ids
         main.app.dependency_overrides[database.get_db] = lambda: MagicMock()
         self.addCleanup(main.app.dependency_overrides.clear)
+
+        save_patch = patch.object(main.conversation_service, "save_triage",
+                                  return_value=(7, 12))
+        save_patch.start()
+        self.addCleanup(save_patch.stop)
 
         self.triage_patch = patch.object(main, "get_triage_result")
         self.mock_triage = self.triage_patch.start()
@@ -212,8 +223,9 @@ class ApiSourcesTests(unittest.TestCase):
     def post(self, rag_result):
         with patch("services.rag_service.find_policy_context",
                    return_value=rag_result):
-            return self.client.post("/triage", json={
-                "message": "When will my refund arrive?"}).json()
+            return self.client.post(
+                "/triage", json={"message": "When will my refund arrive?"},
+                headers=staff_headers("alice@example.com")).json()
 
     def test_sources_come_from_retrieved_chunks_without_duplicates(self):
         second_refund_chunk = dict(REFUND_CHUNK, content="Another section")

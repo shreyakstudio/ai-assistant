@@ -20,10 +20,11 @@ are grounded in sample policy documents.
 >   `knowledge_base/` are fictional sample policies written only to
 >   demonstrate RAG. They are not policies of West Coast Technologies LLP
 >   or of any real company.
-> - **Email is identification only, not authentication.** A user is
->   identified by the email they type. There is no password or login, so
->   anyone who enters the same email can see that email's conversations.
->   This is not secure multi-user access.
+> - **Staff-only access.** Staff sign in with Google; only verified Google
+>   accounts on the `STAFF_EMAILS` allowlist can use the app or the API.
+>   Each staff member sees only their own conversations. This is a
+>   prototype: there are no roles, no audit log and no production
+>   deployment yet (see [Authentication](#authentication)).
 > - **No real actions are performed.** The system never processes payments,
 >   refunds, cancellations or account changes, and its replies must not
 >   claim that it did.
@@ -51,6 +52,8 @@ free; no paid embedding or vector-database service is used.
 ```
 ai-assistant/
 ├── main.py                      # FastAPI app and API endpoints
+├── auth.py                      # Backend token check (get_current_staff_email)
+├── email_utils.py               # Email normalization shared by the backend
 ├── schemas.py                   # Pydantic models (TriageResult, RoutingDecision)
 ├── database.py                  # SQLAlchemy engine, sessions, get_db()
 ├── models.py                    # Database tables (8 tables)
@@ -68,7 +71,18 @@ ai-assistant/
 ├── tests/                       # Automated tests (AI is mocked)
 ├── requirements.txt
 ├── .env.example                 # Variable names only, no secrets
-└── frontend/                    # Next.js app (frontend/app/page.tsx)
+└── frontend/                    # Next.js app
+    ├── auth.ts                  # Auth.js: Google sign-in, STAFF_EMAILS rule
+    ├── proxy.ts                 # Redirects signed-out visitors to sign-in
+    ├── app/page.tsx             # Server page: session + allowlist check
+    ├── app/triage-app.tsx       # The triage UI (client component)
+    ├── app/api/auth/            # Auth.js sign-in/out routes
+    ├── app/api/backend/         # Server routes that forward to FastAPI
+    ├── lib/backend.ts           # Session check, token, forwarding
+    ├── lib/backend-token.ts     # Signs the 60-second backend token
+    ├── lib/staff.ts             # Allowlist and email rules
+    ├── tests/                   # Frontend unit tests (npm test)
+    └── .env.example             # Frontend variable names, no secrets
 ```
 
 ---
@@ -76,13 +90,19 @@ ai-assistant/
 ## Architecture
 
 ```
- Browser (Next.js, localhost:3000)
-   │  POST /triage { message, user_email, conversation_id? }
-   │  GET  /conversations?user_email=...
+ Browser
+   │  Google sign-in (Auth.js); encrypted HttpOnly session cookie
+   │  POST /api/backend/triage { message, conversation_id? }
+   │  GET  /api/backend/conversations[/{id}]
+   ▼
+ Next.js server (localhost:3000)
+   │  checks the session and STAFF_EMAILS, signs a 60-second token
+   │  Authorization: Bearer <token>   (sub = staff email)
    ▼
  FastAPI backend (main.py, localhost:8000)
    │
-   ├─ 1. Ownership check: conversation must belong to user_email (else 404)
+   ├─ 0. Verify the token and STAFF_EMAILS (else 401 / 403)
+   ├─ 1. Ownership check: conversation must belong to that email (else 404)
    ├─ 2. Memory: last 10 messages of THIS conversation    ──► PostgreSQL
    ├─ 3. RAG: embed message (FastEmbed) and find the closest
    │         policy chunks with pgvector                   ──► PostgreSQL
@@ -96,21 +116,30 @@ ai-assistant/
 
 ### Frontend ↔ backend communication
 
-The page (`frontend/app/page.tsx`) is a client component that calls the API
-with `fetch` and JSON:
+The browser never calls FastAPI directly. The page
+(`frontend/app/triage-app.tsx`, rendered by the server page
+`frontend/app/page.tsx`) calls this app's own server routes, which forward
+the request to FastAPI as the signed-in staff member:
 
-- `POST /triage` with the message, the user's email and, when continuing,
-  the active `conversation_id`
-- `GET /conversations` and `GET /conversations/{id}` for the history panel
+| Browser calls | Forwarded to FastAPI |
+|---------------|----------------------|
+| `POST /api/backend/triage` `{ message, conversation_id? }` | `POST /triage` |
+| `GET /api/backend/conversations` | `GET /conversations` |
+| `GET /api/backend/conversations/{id}` | `GET /conversations/{id}` |
 
-CORS in `main.py` allows `http://localhost:3000`. The `/chat` endpoint from
-Month 1 still exists but is not used by the current page.
+The FastAPI address (`BACKEND_URL`) and `BACKEND_JWT_SECRET` are server-side
+settings only; they are never sent to the browser. CORS has been removed
+from `main.py` because the browser no longer calls FastAPI. The `/chat`
+endpoint from Month 1 still exists (now protected) but is not used by the
+page and has no forwarding route.
 
 ### Frontend features
 
-- **Email field**: required to analyse an issue; the page explains that it
-  is identification only, not authentication.
-- **Conversation history**: "Show my conversations" lists the email's
+- **Sign-in**: signed-out visitors are sent to the Google sign-in page. The
+  page shows "Signed in as …" and a Sign out button. If the session expires
+  or the account is removed from `STAFF_EMAILS`, the page says so and keeps
+  the typed message.
+- **Conversation history**: lists the signed-in staff member's own
   conversations; selecting one shows its messages and tickets, and the next
   message continues it (memory).
 - **New Conversation**: clears the active conversation, so the next message
@@ -249,7 +278,8 @@ calls `get_support_team()` directly (`"routing_method": "python_fallback"`).
 ## Conversation memory
 
 - When `conversation_id` is sent, the backend first checks that the
-  conversation belongs to `user_email`.
+  conversation belongs to the signed-in staff member (the email in the
+  verified token).
 - It then loads the **last 10 messages of that conversation only**
   (`get_recent_messages`), newest 10 first and then put back in time order.
 - These are passed to Groq as `user` and `assistant` messages before the
@@ -343,23 +373,25 @@ with the Refund Policy retrieved:
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET  | `/` | Health check |
-| POST | `/chat` | General AI chat (Month 1, unchanged) |
-| POST | `/triage` | Triage, memory, RAG and saving (see below) |
-| GET  | `/conversations?user_email=...` | That email's conversations, most recent first |
-| GET  | `/conversations/{id}?user_email=...` | Messages and tickets of one conversation (404 if not that email's) |
+| GET  | `/` | Health check (public) |
+| POST | `/chat` | General AI chat (Month 1) — **token required** |
+| POST | `/triage` | Triage, memory, RAG and saving (see below) — **token required** |
+| GET  | `/conversations` | The signed-in staff member's conversations, most recent first — **token required** |
+| GET  | `/conversations/{id}` | Messages and tickets of one conversation (404 if not theirs) — **token required** |
+
+Every endpoint except `/` needs `Authorization: Bearer <token>` (see
+[Authentication](#authentication)). The user is taken **only** from the
+verified token; the API has no `user_email` field or query parameter.
 
 `POST /triage` body:
 
 ```json
 { "message": "When will my approved refund arrive?",
-  "user_email": "alice@example.com",
   "conversation_id": 12 }
 ```
 
-`user_email` is optional in the API: without it nothing is saved and
-`ticket_id` / `conversation_id` are `null`. `conversation_id` requires
-`user_email`. The frontend always sends an email.
+Unknown fields are rejected with 422, including the old `user_email` field,
+so an outdated client fails clearly instead of being trusted.
 
 Example response:
 
@@ -382,12 +414,74 @@ Example response:
 }
 ```
 
-Errors: **422** invalid input (empty message, invalid email, `conversation_id`
-without email); **404** conversation not found or not that email's; **502**
+Errors: **401** missing, invalid or expired token; **403** the token's email
+is not in `STAFF_EMAILS`; **422** invalid input (empty message, unknown
+field such as `user_email`, `conversation_id` not a positive number);
+**404** conversation not found or not the signed-in user's; **502**
 the AI service failed (nothing is saved); **503** the database is unavailable
 or not seeded.
 
 Interactive API docs: `http://127.0.0.1:8000/docs`.
+
+---
+
+## Authentication
+
+### How it works
+
+1. **Sign-in (Auth.js / next-auth v5, `frontend/auth.ts`).** Staff sign in
+   with Google. The `signIn` callback accepts only Google accounts whose
+   email Google has verified (`email_verified`) and that are listed in
+   `STAFF_EMAILS`. The email comes from Google's signed profile, never from
+   the browser. Others see "Access denied".
+2. **Session.** Auth.js keeps the session in an encrypted, HttpOnly cookie
+   (`AUTH_SECRET`), valid for at most 8 hours. There is no session table.
+3. **Page protection.** `frontend/proxy.ts` (Next.js 16's name for
+   middleware) redirects signed-out visitors to the sign-in page. The page
+   itself checks the session and `STAFF_EMAILS` again on the server.
+4. **Server routes (`frontend/app/api/backend/…`, `frontend/lib/backend.ts`).**
+   Every request checks the session (else 401) and `STAFF_EMAILS` (else
+   403), then signs a new HS256 token with `BACKEND_JWT_SECRET`:
+   `sub` = staff email, `iss` = `support-triage-web`,
+   `aud` = `support-triage-api`, `iat`, `exp` = `iat` + 60 seconds (and a
+   random `jti`). POST requests from another website are refused (Origin
+   check). Tokens and secrets are never logged.
+5. **FastAPI (`auth.py`).** `get_current_staff_email` is attached to
+   `/chat`, `/triage`, `/conversations` and `/conversations/{id}`. It
+   verifies the signature, algorithm, issuer, audience and expiry (10
+   seconds of clock skew), requires all claims, and checks `STAFF_EMAILS`
+   again. Missing, invalid or expired token → 401; email not approved → 403.
+   The backend refuses to start if `BACKEND_JWT_SECRET` or `STAFF_EMAILS`
+   is missing or invalid.
+6. **Ownership.** All conversation queries filter by the email from the
+   token, so a staff member can never read or continue another staff
+   member's conversation (404).
+
+`STAFF_EMAILS` is checked on every request, so removing an email takes
+effect immediately (restart both servers after editing the env files).
+`AUTH_SECRET` and `BACKEND_JWT_SECRET` must be **different** values.
+
+### Google OAuth setup (local development)
+
+1. In the [Google Cloud Console](https://console.cloud.google.com/), create
+   a project (or pick one) and configure the **OAuth consent screen**
+   (External, Testing mode is fine; add the staff accounts as test users).
+2. Create **Credentials → OAuth client ID → Web application**.
+3. Authorized JavaScript origin: `http://localhost:3000`. Authorized
+   redirect URI: `http://localhost:3000/api/auth/callback/google`.
+4. Put the client ID and secret in `frontend/.env.local` as
+   `AUTH_GOOGLE_ID` and `AUTH_GOOGLE_SECRET`. Never commit them.
+5. Generate the two secrets (run twice, use different values):
+
+   ```bash
+   openssl rand -base64 32
+   ```
+
+   One is `AUTH_SECRET` (frontend only). The other is `BACKEND_JWT_SECRET`,
+   set to the **same** value in `frontend/.env.local` and the backend `.env`.
+6. Set the same `STAFF_EMAILS` list in both files.
+
+Open the app at `http://localhost:3000` (the host registered with Google).
 
 ---
 
@@ -417,7 +511,11 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:3000`, enter an email and describe an issue.
+Before the first run, copy `frontend/.env.example` to `frontend/.env.local`
+and fill it in (see [Google OAuth setup](#google-oauth-setup-local-development)).
+
+Open `http://localhost:3000`, sign in with an approved Google account and
+describe an issue.
 
 ---
 
@@ -428,15 +526,23 @@ Open `http://localhost:3000`, enter an email and describe an issue.
 | `GROQ_API_KEY` | Yes | Groq API key |
 | `DATABASE_URL` | Yes | Development database, e.g. `postgresql+psycopg://localhost/support_triage` |
 | `TEST_DATABASE_URL` | For database tests | Test database; its name must end in `_test` |
-| `BACKEND_JWT_SECRET` | For authentication (Month 4) | Verifies the 60-second tokens from the Next.js server; at least 32 bytes; must differ from the frontend's `AUTH_SECRET` |
-| `STAFF_EMAILS` | For authentication (Month 4) | Comma-separated list of approved staff emails |
+| `BACKEND_JWT_SECRET` | Yes | Verifies the 60-second tokens from the Next.js server; at least 32 bytes; must differ from the frontend's `AUTH_SECRET` |
+| `STAFF_EMAILS` | Yes | Comma-separated list of approved staff emails |
 
 Values live in `.env`, which is ignored by Git. Never commit it.
 
-> **Month 4 status:** `auth.py` contains the token check
-> (`get_current_staff_email`), but it is **not attached to any endpoint
-> yet**. Until it is, the email limitation described at the top of this
-> file still applies.
+Frontend (`frontend/.env.local`, server-side only — none of these has a
+`NEXT_PUBLIC_` prefix, so none reaches the browser):
+
+| Name | Required | Description |
+|------|----------|-------------|
+| `AUTH_SECRET` | Yes | Encrypts the Auth.js session cookie |
+| `AUTH_GOOGLE_ID` | Yes | Google OAuth client ID |
+| `AUTH_GOOGLE_SECRET` | Yes | Google OAuth client secret |
+| `STAFF_EMAILS` | Yes | Same list as the backend |
+| `BACKEND_JWT_SECRET` | Yes | Same value as the backend |
+| `BACKEND_URL` | No | FastAPI address; default `http://127.0.0.1:8000` |
+| `AUTH_URL` / `AUTH_TRUST_HOST` | Deployment only | See the Auth.js deployment docs |
 
 ---
 
@@ -448,6 +554,8 @@ python -m unittest discover tests -v
 ```
 
 - The Groq API is **always mocked**; no API key or AI calls are needed.
+- Authentication tests use a **dummy secret and allowlist** set inside the
+  tests; your `.env` values are never used for them.
 - Database tests use **only** `TEST_DATABASE_URL`. Each test runs in a
   transaction that is rolled back, so nothing is saved, and a check fails
   the run if the development database was ever connected to.
@@ -465,12 +573,26 @@ python -m unittest discover tests -v
 | `test_memory.py` | History sent to the AI, roles, order, 10-message limit, isolation |
 | `test_rag.py` | Sample documents, chunking, ingestion, duplicates, retrieval, threshold, real model |
 | `test_grounding.py` | Policy context in the prompt, timeline grounding, completed-action claims, API sources |
+| `test_auth.py` | Token verification (claims, algorithm, expiry, skew, secrets), settings validation, 401/403 |
+| `test_triage.py` (`ProtectedEndpointTests`) | Every endpoint requires a token; unapproved email → 403; identity only from the token |
+| `test_conversations.py` | Also: no cross-user access to history, detail or continuing a conversation |
+
+Frontend tests (no network, dummy secrets):
+
+```bash
+cd frontend && npm test
+```
+
+They cover the sign-in allowlist rule (verified Google email on
+`STAFF_EMAILS` only) and the backend token (claims, 60-second expiry,
+secret checks). One test also verifies a frontend-made token with the real
+`auth.py` when the backend `venv` exists.
 
 Other checks:
 
 ```bash
 python tests/live_scenarios.py      # real Groq calls (uses your API key)
-cd frontend && npm run build && npm run lint
+cd frontend && npm test && npm run build && npm run lint
 ```
 
 ---
@@ -482,11 +604,19 @@ cd frontend && npm run build && npm run lint
   classification, AI tool calling, output validation, tests.
 - **Month 3 (done):** PostgreSQL persistence, conversation memory, RAG with
   fictional sample policies, grounded timelines, frontend history and sources.
-- **Later (not implemented):** real authentication, deployment.
+- **Month 4 (in progress):** Google sign-in for approved staff (Auth.js),
+  short-lived signed tokens between Next.js and FastAPI, protected
+  endpoints.
+- **Later (not implemented):** deployment, roles, audit logging.
 
 ## Known limitations
 
-- Email identification is not authentication (see the top of this file).
+- Access is all-or-nothing: every approved staff member has the same
+  permissions (no roles), and each sees only their own conversations.
+- Signing out ends the session in this browser; an already-issued backend
+  token stays valid for at most 60 seconds.
+- Real Google sign-in needs your own OAuth client and cannot be covered by
+  the automated tests; the allowlist rule and the token handling are.
 - The policies are fictional samples; answers based on them are not real
   company policy.
 - Priority rules and the response validator use keyword and regex matching.

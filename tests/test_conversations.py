@@ -9,6 +9,8 @@ Database safety:
 - Each test runs inside a transaction that is rolled back at the end,
   so nothing is saved and existing rows are never changed or deleted.
 - The AI is replaced with a fixed result, so no Groq calls are made.
+- Requests carry real signed tokens made with a dummy secret
+  (tests/auth_helpers.py); the user is taken from the token only.
 
 Requires the test database to be initialised and seeded:
     python init_db.py --target test
@@ -16,6 +18,7 @@ Requires the test database to be initialised and seeded:
 """
 
 import os
+import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -29,6 +32,14 @@ load_dotenv(PROJECT_ROOT / ".env")
 
 # ai_service.py needs a key at import time; the AI is mocked below
 os.environ.setdefault("GROQ_API_KEY", "test-key-not-real")
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from auth_helpers import (  # noqa: E402
+    bearer,
+    make_token,
+    staff_headers,
+    start_api_auth,
+)
 
 DATABASES_CONFIGURED = bool(
     os.getenv("TEST_DATABASE_URL") and os.getenv("DATABASE_URL")
@@ -84,6 +95,8 @@ class ConversationPersistenceTests(unittest.TestCase):
             "A test connected to the development database!"
 
     def setUp(self):
+        start_api_auth(self)
+
         self.connection = self.engine.connect()
         self.transaction = self.connection.begin()
         self.session = Session(
@@ -119,8 +132,16 @@ class ConversationPersistenceTests(unittest.TestCase):
 
     # Helpers
 
-    def triage(self, message="I was charged twice.", **extra):
-        return self.client.post("/triage", json={"message": message, **extra})
+    def triage(self, message="I was charged twice.",
+               email="alice@example.com", **extra):
+        """POST /triage as `email` (signed token), or with no token."""
+        headers = staff_headers(email) if email else {}
+        return self.client.post("/triage", json={"message": message, **extra},
+                                headers=headers)
+
+    def get(self, path, email="alice@example.com", **kwargs):
+        headers = staff_headers(email) if email else {}
+        return self.client.get(path, headers=headers, **kwargs)
 
     def count(self, model):
         return self.session.scalar(select(func.count()).select_from(model))
@@ -140,25 +161,38 @@ class ConversationPersistenceTests(unittest.TestCase):
         self.assertEqual(self.user_count("new@example.com"), 1)
 
     def test_email_is_trimmed_and_lowercased(self):
-        self.triage(user_email="  Mixed.Case@Example.COM ")
-        self.triage(user_email="mixed.case@example.com")
+        # The email comes from the token's "sub" claim
+        self.triage(email="  Mixed.Case@Example.COM ")
+        self.triage(email="mixed.case@example.com")
 
         self.assertEqual(self.user_count("mixed.case@example.com"), 1)
 
-    def test_invalid_email_is_rejected(self):
-        for email in ["", "not-an-email", "a@b", "a b@c.com", "x" * 320 + "@a.com"]:
+    def test_invalid_email_in_token_is_rejected(self):
+        for email in ["not-an-email", "a@b", "a b@c.com", "x" * 320 + "@a.com"]:
+            response = self.client.post(
+                "/triage", json={"message": "Hi"},
+                headers=bearer(make_token(email)))
+            self.assertEqual(response.status_code, 401, email)
+
+        self.mock_ai.assert_not_called()
+
+    def test_email_in_request_body_is_rejected(self):
+        # The old user_email field is no longer accepted: identity comes
+        # only from the verified token
+        for email in ["alice@example.com", "bob@example.com"]:
             response = self.triage(user_email=email)
             self.assertEqual(response.status_code, 422, email)
 
         self.mock_ai.assert_not_called()
+        self.assertEqual(self.user_count("bob@example.com"), 0)
 
     # Saving a triage
 
-    def test_triage_with_email_saves_everything(self):
+    def test_triage_saves_everything_for_the_signed_in_user(self):
         users_before = self.count(self.models.User)
 
         response = self.triage("I was charged twice.",
-                               user_email="alice@example.com")
+                               email="alice@example.com")
         data = response.json()
 
         self.assertEqual(response.status_code, 200)
@@ -200,29 +234,34 @@ class ConversationPersistenceTests(unittest.TestCase):
         self.assertEqual(ticket.summary, "Customer was charged twice.")
         self.assertEqual(ticket.original_message, "I was charged twice.")
 
-    def test_triage_without_email_works_as_before_and_saves_nothing(self):
+    def test_triage_without_token_is_rejected_and_saves_nothing(self):
         before = (self.count(self.models.User),
                   self.count(self.models.Conversation),
                   self.count(self.models.Ticket))
 
-        data = self.triage().json()
+        response = self.triage(email=None)
 
-        self.assertEqual(data["category"], "Payment Issues")
-        self.assertIsNone(data["ticket_id"])
-        self.assertIsNone(data["conversation_id"])
-        self.assertEqual(data["sources"], [])
+        self.assertEqual(response.status_code, 401)
+        self.mock_ai.assert_not_called()
         self.assertEqual(before, (self.count(self.models.User),
                                   self.count(self.models.Conversation),
                                   self.count(self.models.Ticket)))
 
+    def test_unapproved_staff_email_is_forbidden_and_saves_nothing(self):
+        response = self.triage(email="carol@example.com")
+
+        self.assertEqual(response.status_code, 403)
+        self.mock_ai.assert_not_called()
+        self.assertEqual(self.user_count("carol@example.com"), 0)
+
     def test_continuing_a_conversation(self):
         first = self.triage("I was charged twice.",
-                            user_email="alice@example.com").json()
+                            email="alice@example.com").json()
 
         self.mock_ai.return_value = fake_triage(
             "Refund & Cancellation", "Medium", "Refunds Support")
         second = self.triage("Also, how do refunds work?",
-                             user_email="alice@example.com",
+                             email="alice@example.com",
                              conversation_id=first["conversation_id"]).json()
 
         self.assertEqual(second["conversation_id"], first["conversation_id"])
@@ -237,12 +276,12 @@ class ConversationPersistenceTests(unittest.TestCase):
                          "Also, how do refunds work?")
 
     def test_cannot_continue_another_users_conversation(self):
-        alice = self.triage(user_email="alice@example.com").json()
+        alice = self.triage(email="alice@example.com").json()
         self.mock_ai.reset_mock()
         tickets_before = self.count(self.models.Ticket)
 
         response = self.triage("Let me in.",
-                               user_email="bob@example.com",
+                               email="bob@example.com",
                                conversation_id=alice["conversation_id"])
 
         self.assertEqual(response.status_code, 404)
@@ -252,24 +291,34 @@ class ConversationPersistenceTests(unittest.TestCase):
         self.assertEqual(self.user_count("bob@example.com"), 0)
 
     def test_unknown_conversation_id_returns_404(self):
-        response = self.triage(user_email="alice@example.com",
+        response = self.triage(email="alice@example.com",
                                conversation_id=999999999)
 
         self.assertEqual(response.status_code, 404)
         self.mock_ai.assert_not_called()
 
-    def test_conversation_id_requires_email(self):
-        for conversation_id in [1, 0, -5]:
+    def test_conversation_id_must_be_positive(self):
+        for conversation_id in [0, -5]:
             response = self.triage(conversation_id=conversation_id)
             self.assertEqual(response.status_code, 422)
 
+        self.mock_ai.assert_not_called()
+
+    def test_continuing_a_conversation_requires_a_token(self):
+        alice = self.triage().json()
+        self.mock_ai.reset_mock()
+
+        response = self.triage("Hello again", email=None,
+                               conversation_id=alice["conversation_id"])
+
+        self.assertEqual(response.status_code, 401)
         self.mock_ai.assert_not_called()
 
     def test_ai_failure_saves_nothing(self):
         self.mock_ai.side_effect = RuntimeError("Groq is down")
         before = self.count(self.models.User)
 
-        response = self.triage(user_email="alice@example.com")
+        response = self.triage(email="alice@example.com")
 
         self.assertEqual(response.status_code, 502)
         self.assertEqual(self.count(self.models.User), before)
@@ -278,7 +327,7 @@ class ConversationPersistenceTests(unittest.TestCase):
         self.mock_ai.return_value = fake_triage(team="Team Not In Database")
         before = self.count(self.models.User)
 
-        response = self.triage(user_email="alice@example.com")
+        response = self.triage(email="alice@example.com")
 
         self.assertEqual(response.status_code, 503)
         self.assertIn("seed_db.py", response.json()["detail"])
@@ -287,12 +336,11 @@ class ConversationPersistenceTests(unittest.TestCase):
     # Reading conversations
 
     def test_list_only_returns_the_users_own_conversations(self):
-        a1 = self.triage("First", user_email="alice@example.com").json()
-        a2 = self.triage("Second", user_email="alice@example.com").json()
-        self.triage("Bob's issue", user_email="bob@example.com")
+        a1 = self.triage("First", email="alice@example.com").json()
+        a2 = self.triage("Second", email="alice@example.com").json()
+        self.triage("Bob's issue", email="bob@example.com")
 
-        response = self.client.get("/conversations",
-                                   params={"user_email": "ALICE@example.com"})
+        response = self.get("/conversations", email="ALICE@example.com")
         data = response.json()
 
         self.assertEqual(response.status_code, 200)
@@ -300,25 +348,41 @@ class ConversationPersistenceTests(unittest.TestCase):
                          {a1["conversation_id"], a2["conversation_id"]})
         self.assertNotIn("Bob's issue", [c["title"] for c in data])
 
-    def test_list_for_unknown_email_is_empty(self):
-        response = self.client.get("/conversations",
-                                   params={"user_email": "nobody@example.com"})
+    def test_list_for_staff_member_without_conversations_is_empty(self):
+        self.triage(email="alice@example.com")
+
+        response = self.get("/conversations", email="bob@example.com")
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), [])
 
-    def test_list_requires_valid_email(self):
-        self.assertEqual(self.client.get("/conversations").status_code, 422)
-        self.assertEqual(self.client.get(
-            "/conversations", params={"user_email": "bad"}).status_code, 422)
+    def test_list_requires_authentication(self):
+        self.assertEqual(self.get("/conversations", email=None).status_code,
+                         401)
+        self.assertEqual(
+            self.get("/conversations", email="carol@example.com").status_code,
+            403)
+
+    def test_email_in_query_string_is_ignored(self):
+        alice = self.triage(email="alice@example.com").json()
+
+        # Bob asks for Alice's data by putting her email in the URL
+        response = self.get("/conversations", email="bob@example.com",
+                            params={"user_email": "alice@example.com"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), [])
+
+        response = self.get(f"/conversations/{alice['conversation_id']}",
+                            email="bob@example.com",
+                            params={"user_email": "alice@example.com"})
+        self.assertEqual(response.status_code, 404)
 
     def test_get_conversation_with_messages_and_tickets(self):
         created = self.triage("I was charged twice.",
-                              user_email="alice@example.com").json()
+                              email="alice@example.com").json()
 
-        response = self.client.get(
-            f"/conversations/{created['conversation_id']}",
-            params={"user_email": "alice@example.com"})
+        response = self.get(f"/conversations/{created['conversation_id']}",
+                            email="alice@example.com")
         data = response.json()
 
         self.assertEqual(response.status_code, 200)
@@ -335,19 +399,25 @@ class ConversationPersistenceTests(unittest.TestCase):
         self.assertEqual(data["tickets"][0]["priority"], "High")
 
     def test_get_another_users_conversation_returns_404(self):
-        created = self.triage(user_email="alice@example.com").json()
+        created = self.triage(email="alice@example.com").json()
 
-        response = self.client.get(
-            f"/conversations/{created['conversation_id']}",
-            params={"user_email": "bob@example.com"})
+        response = self.get(f"/conversations/{created['conversation_id']}",
+                            email="bob@example.com")
 
         self.assertEqual(response.status_code, 404)
         self.assertNotIn("messages", response.json())
 
+    def test_get_conversation_requires_authentication(self):
+        created = self.triage(email="alice@example.com").json()
+        path = f"/conversations/{created['conversation_id']}"
+
+        self.assertEqual(self.get(path, email=None).status_code, 401)
+        self.assertEqual(self.get(path, email="carol@example.com").status_code,
+                         403)
+
     def test_get_unknown_conversation_returns_404(self):
-        response = self.client.get(
-            "/conversations/999999999",
-            params={"user_email": "alice@example.com"})
+        response = self.get("/conversations/999999999",
+                            email="alice@example.com")
 
         self.assertEqual(response.status_code, 404)
 
@@ -379,6 +449,8 @@ class DatabaseUnavailableTests(unittest.TestCase):
         cls.engine.dispose()
 
     def setUp(self):
+        start_api_auth(self)
+
         self.session = Session(self.engine)
         self.main.app.dependency_overrides[self.database.get_db] = \
             lambda: self.session
@@ -397,30 +469,28 @@ class DatabaseUnavailableTests(unittest.TestCase):
         self.main.app.dependency_overrides.clear()
         self.session.close()
 
-    def test_triage_with_email_returns_503(self):
+    def test_triage_returns_503(self):
         response = self.client.post("/triage", json={
             "message": "I was charged twice.",
-            "user_email": "alice@example.com",
-        })
+        }, headers=staff_headers("alice@example.com"))
         self.assertEqual(response.status_code, 503)
         self.assertNotIn("5999", response.text)
 
     def test_continue_conversation_returns_503(self):
         response = self.client.post("/triage", json={
             "message": "Hello again",
-            "user_email": "alice@example.com",
             "conversation_id": 1,
-        })
+        }, headers=staff_headers("alice@example.com"))
         self.assertEqual(response.status_code, 503)
 
     def test_list_conversations_returns_503(self):
         response = self.client.get("/conversations",
-                                   params={"user_email": "alice@example.com"})
+                                   headers=staff_headers("alice@example.com"))
         self.assertEqual(response.status_code, 503)
 
     def test_get_conversation_returns_503(self):
         response = self.client.get("/conversations/1",
-                                   params={"user_email": "alice@example.com"})
+                                   headers=staff_headers("alice@example.com"))
         self.assertEqual(response.status_code, 503)
 
 

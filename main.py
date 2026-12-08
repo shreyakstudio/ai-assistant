@@ -1,29 +1,37 @@
 
+from contextlib import asynccontextmanager
+
 from fastapi import Depends, FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+import auth
+from auth import get_current_staff_email
 from database import get_db
-from email_utils import EMAIL_PATTERN, normalize_email  # noqa: F401
 from services import conversation_service, rag_service
 from services.ai_service import get_response, get_triage_result
 
 
-app = FastAPI(title="Intelligent Support Triage Agent")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Refuse to start if BACKEND_JWT_SECRET or STAFF_EMAILS are missing
+    # or invalid. The error names the setting, never its value.
+    auth.load_auth_settings()
+    yield
 
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+app = FastAPI(title="Intelligent Support Triage Agent", lifespan=lifespan)
+
+# No CORS middleware: browsers never call this API directly. The Next.js
+# server calls it, with a short-lived signed token for the signed-in
+# staff member (see auth.py).
 
 
 class ChatRequest(BaseModel):
+    # Unknown fields (for example an old "user_email") are rejected
+    model_config = ConfigDict(extra="forbid")
+
     message: str
 
     @field_validator("message")
@@ -37,46 +45,13 @@ class ChatRequest(BaseModel):
         return value
 
 
-# Email is only used to identify a user in this local prototype.
-# It is NOT authentication and NOT secure multi-user access.
-# EMAIL_PATTERN and normalize_email live in email_utils.py so that
-# auth.py can use the same rules without importing this file.
-
-
 class TriageRequest(ChatRequest):
     """
-    A triage request. If user_email is given, the result is saved.
-    Without it, triage works as before and nothing is saved.
+    A triage request. The user is identified ONLY by the verified token
+    (get_current_staff_email), never by an email in the request.
     """
 
-    user_email: str | None = None
     conversation_id: int | None = Field(default=None, gt=0)
-
-    @field_validator("user_email")
-    @classmethod
-    def validate_user_email(cls, value):
-        if value is None:
-            return None
-
-        return normalize_email(value)
-
-    @model_validator(mode="after")
-    def conversation_needs_email(self):
-        if self.conversation_id is not None and self.user_email is None:
-            raise ValueError(
-                "user_email is required to continue a conversation."
-            )
-
-        return self
-
-
-def email_from_query(user_email: str) -> str:
-    """Validate the user_email query parameter."""
-
-    try:
-        return normalize_email(user_email)
-    except ValueError as error:
-        raise HTTPException(status_code=422, detail=str(error))
 
 
 DATABASE_ERROR = HTTPException(
@@ -96,7 +71,8 @@ def home():
 
 
 @app.post("/chat")
-def chat(request: ChatRequest):
+def chat(request: ChatRequest,
+         email: str = Depends(get_current_staff_email)):
     try:
         response = get_response(request.message)
         return {"response": response}
@@ -109,7 +85,9 @@ def chat(request: ChatRequest):
 
 
 @app.post("/triage")
-def triage(request: TriageRequest, db: Session = Depends(get_db)):
+def triage(request: TriageRequest,
+           email: str = Depends(get_current_staff_email),
+           db: Session = Depends(get_db)):
 
     # Conversation memory: a new conversation starts with no history.
     history = []
@@ -119,7 +97,7 @@ def triage(request: TriageRequest, db: Session = Depends(get_db)):
     if request.conversation_id is not None:
         try:
             conversation = conversation_service.get_user_conversation(
-                db, request.conversation_id, request.user_email
+                db, request.conversation_id, email
             )
 
             if conversation is None:
@@ -163,16 +141,11 @@ def triage(request: TriageRequest, db: Session = Depends(get_db)):
     # Only documents that were actually retrieved are listed
     result_dict["sources"] = rag_service.sources_from_chunks(policy_chunks)
     result_dict["policy_status"] = policy_status
-    result_dict["ticket_id"] = None
-    result_dict["conversation_id"] = None
-
-    if request.user_email is None:
-        return result_dict
 
     try:
         ticket_id, conversation_id = conversation_service.save_triage(
             db,
-            email=request.user_email,
+            email=email,
             conversation_id=request.conversation_id,
             message=request.message,
             result=result,
@@ -198,9 +171,8 @@ def triage(request: TriageRequest, db: Session = Depends(get_db)):
 
 
 @app.get("/conversations")
-def get_conversations(user_email: str, db: Session = Depends(get_db)):
-    email = email_from_query(user_email)
-
+def get_conversations(email: str = Depends(get_current_staff_email),
+                      db: Session = Depends(get_db)):
     try:
         return conversation_service.list_conversations(db, email)
     except SQLAlchemyError:
@@ -208,10 +180,9 @@ def get_conversations(user_email: str, db: Session = Depends(get_db)):
 
 
 @app.get("/conversations/{conversation_id}")
-def get_conversation(conversation_id: int, user_email: str,
+def get_conversation(conversation_id: int,
+                     email: str = Depends(get_current_staff_email),
                      db: Session = Depends(get_db)):
-    email = email_from_query(user_email)
-
     try:
         conversation = conversation_service.get_user_conversation(
             db, conversation_id, email

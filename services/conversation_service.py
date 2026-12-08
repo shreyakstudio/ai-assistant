@@ -1,9 +1,10 @@
 """
 Saving and reading conversations, messages and tickets.
 
-Users are identified by email only. This is a local prototype: it is
-NOT authentication and NOT secure multi-user access. Anyone who types
-an email address can see that email's conversations.
+Users are identified by email. The API passes in only the email from
+the verified backend token (auth.get_current_staff_email), never an
+email sent by the client. Every read filters by that email, so a user
+can only see and continue their own conversations.
 """
 
 from sqlalchemy import func, select

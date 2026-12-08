@@ -111,3 +111,26 @@ def valid_claims(sub="alice@example.com", issued_at=None):
 
 def bearer(token):
     return {"Authorization": f"Bearer {token}"}
+
+
+# Staff emails allowed in the API tests (test_triage, test_conversations,
+# test_memory, test_grounding). carol@example.com is deliberately absent.
+API_STAFF_EMAILS = (
+    "alice@example.com, bob@example.com, mixed.case@example.com"
+)
+
+
+def staff_headers(email="alice@example.com"):
+    """Headers with a real, freshly signed token for this email."""
+
+    return bearer(make_token(email))
+
+
+def start_api_auth(test_case):
+    """
+    Use the dummy auth settings for one API test. The real environment
+    is restored automatically when the test ends.
+    """
+
+    patcher = auth_environment(staff_emails=API_STAFF_EMAILS)
+    test_case.addCleanup(patcher.stop)

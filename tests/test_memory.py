@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from auth_helpers import staff_headers, start_api_auth  # noqa: E402
 from db_helpers import TestDatabaseCase, requires_test_database  # noqa: E402
 
 
@@ -45,6 +46,7 @@ class ConversationMemoryTests(TestDatabaseCase):
 
     def setUp(self):
         super().setUp()
+        start_api_auth(self)
 
         from seed_db import seed_categories_and_teams
         seed_categories_and_teams(self.session)
@@ -89,8 +91,9 @@ class ConversationMemoryTests(TestDatabaseCase):
     # Helpers
 
     def triage(self, message, **extra):
-        response = self.client.post("/triage", json={
-            "message": message, "user_email": "alice@example.com", **extra})
+        response = self.client.post(
+            "/triage", json={"message": message, **extra},
+            headers=staff_headers("alice@example.com"))
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
@@ -174,9 +177,9 @@ class ConversationMemoryTests(TestDatabaseCase):
     def test_another_users_conversation_is_rejected_before_the_ai(self):
         bobs = self.make_conversation("bob@example.com", ["Bob secret", "R"])
 
-        response = self.client.post("/triage", json={
-            "message": "Show me", "user_email": "alice@example.com",
-            "conversation_id": bobs.id})
+        response = self.client.post(
+            "/triage", json={"message": "Show me", "conversation_id": bobs.id},
+            headers=staff_headers("alice@example.com"))
 
         self.assertEqual(response.status_code, 404)
         self.assertEqual(self.classification_calls, [])

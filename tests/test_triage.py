@@ -12,6 +12,7 @@ Run from the project root:
 
 import json
 import os
+import sys
 import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -22,12 +23,16 @@ os.environ.setdefault("GROQ_API_KEY", "test-key-not-real")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+import main  # noqa: E402
 import services.ai_service as ai_service  # noqa: E402
 from main import app  # noqa: E402
 from tools.support_tools import (  # noqa: E402
     get_priority_guidance,
     get_support_team,
 )
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from auth_helpers import staff_headers, start_api_auth  # noqa: E402
 
 
 # ---------------------------------------------------------------
@@ -81,6 +86,18 @@ class MockedAITestCase(unittest.TestCase):
 
     def setUp(self):
         self.client = TestClient(app)
+
+        # Requests carry a real signed token for an approved staff email
+        start_api_auth(self)
+        self.headers = staff_headers("alice@example.com")
+
+        # Saving is tested against the test database in
+        # tests/test_conversations.py; here it returns fixed ids.
+        save_patcher = patch.object(main.conversation_service, "save_triage",
+                                    return_value=(101, 201))
+        self.mock_save = save_patcher.start()
+        self.addCleanup(save_patcher.stop)
+
         self.mock_groq = MagicMock()
         patcher = patch.object(ai_service, "client", self.mock_groq)
         patcher.start()
@@ -106,7 +123,8 @@ class MockedAITestCase(unittest.TestCase):
         return self.mock_groq.chat.completions.create.call_count
 
     def triage(self, message):
-        return self.client.post("/triage", json={"message": message})
+        return self.client.post("/triage", json={"message": message},
+                                headers=self.headers)
 
 
 # ---------------------------------------------------------------
@@ -407,11 +425,13 @@ class SupportScenarioTests(MockedAITestCase):
             {},
             {"message": None},
             {"text": "wrong field name"},
+            {"message": "Hi", "user_email": "bob@example.com"},
         ]
 
         for body in bad_requests:
             for endpoint in ["/triage", "/chat"]:
-                response = self.client.post(endpoint, json=body)
+                response = self.client.post(endpoint, json=body,
+                                            headers=self.headers)
                 self.assertEqual(response.status_code, 422, (endpoint, body))
 
         # The AI must never be called for invalid input
@@ -528,14 +548,105 @@ class ChatEndpointTests(MockedAITestCase):
 
     def test_chat_success(self):
         self.set_ai_replies(ai_reply("Hello! How can I help?"))
-        response = self.client.post("/chat", json={"message": "Hi"})
+        response = self.client.post("/chat", json={"message": "Hi"},
+                                    headers=self.headers)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"response": "Hello! How can I help?"})
 
     def test_chat_ai_failure_returns_502(self):
         self.mock_groq.chat.completions.create.side_effect = TimeoutError()
-        response = self.client.post("/chat", json={"message": "Hi"})
+        response = self.client.post("/chat", json={"message": "Hi"},
+                                    headers=self.headers)
         self.assertEqual(response.status_code, 502)
+
+    def test_chat_requires_an_approved_staff_token(self):
+        self.set_ai_replies(ai_reply("Hello!"))
+
+        no_token = self.client.post("/chat", json={"message": "Hi"})
+        self.assertEqual(no_token.status_code, 401)
+
+        not_staff = self.client.post(
+            "/chat", json={"message": "Hi"},
+            headers=staff_headers("carol@example.com"))
+        self.assertEqual(not_staff.status_code, 403)
+
+        self.assertEqual(self.ai_call_count(), 0)
+
+
+# ---------------------------------------------------------------
+# Month 4: every data endpoint requires authentication
+# ---------------------------------------------------------------
+
+class ProtectedEndpointTests(MockedAITestCase):
+
+    PROTECTED = [
+        ("post", "/triage", {"json": {"message": "I was charged twice."}}),
+        ("post", "/chat", {"json": {"message": "Hi"}}),
+        ("get", "/conversations", {}),
+        ("get", "/conversations/1", {}),
+    ]
+
+    def call(self, method, path, kwargs, headers=None):
+        return getattr(self.client, method)(path, headers=headers or {},
+                                            **kwargs)
+
+    def test_missing_token_returns_401(self):
+        for method, path, kwargs in self.PROTECTED:
+            with self.subTest(path=path):
+                response = self.call(method, path, kwargs)
+                self.assertEqual(response.status_code, 401)
+                self.assertEqual(response.json(),
+                                 {"detail": "Authentication required."})
+
+    def test_invalid_token_returns_401(self):
+        for method, path, kwargs in self.PROTECTED:
+            with self.subTest(path=path):
+                response = self.call(method, path, kwargs,
+                                     {"Authorization": "Bearer not-a-token"})
+                self.assertEqual(response.status_code, 401)
+
+    def test_unapproved_staff_email_returns_403(self):
+        for method, path, kwargs in self.PROTECTED:
+            with self.subTest(path=path):
+                response = self.call(method, path, kwargs,
+                                     staff_headers("carol@example.com"))
+                self.assertEqual(response.status_code, 403)
+
+    def test_nothing_runs_without_authentication(self):
+        for method, path, kwargs in self.PROTECTED:
+            self.call(method, path, kwargs)
+
+        self.assertEqual(self.ai_call_count(), 0)
+        self.mock_save.assert_not_called()
+
+    def test_home_stays_public(self):
+        self.assertEqual(self.client.get("/").status_code, 200)
+
+    def test_triage_saves_for_the_email_in_the_token(self):
+        self.set_ai_replies(
+            classification("Payment Issues", "High"),
+            both_tools("Payment Issues"),
+            final_answer("Payments Support", "High"),
+        )
+
+        response = self.client.post(
+            "/triage", json={"message": "I was charged twice."},
+            headers=staff_headers("Bob@Example.com"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.mock_save.call_args.kwargs["email"],
+                         "bob@example.com")
+        self.assertEqual(response.json()["ticket_id"], 101)
+        self.assertEqual(response.json()["conversation_id"], 201)
+
+    def test_server_refuses_to_start_without_auth_settings(self):
+        from auth import AuthConfigurationError
+
+        os.environ.pop("BACKEND_JWT_SECRET", None)
+
+        with self.assertRaises(AuthConfigurationError):
+            with TestClient(app):
+                pass
 
 
 if __name__ == "__main__":
