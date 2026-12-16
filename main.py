@@ -17,7 +17,12 @@ from auth import get_current_staff_email
 from database import get_db
 from request_control import IdempotencyStore, RateLimiter, request_fingerprint
 from services import conversation_service, embedding_service, rag_service
-from services.ai_service import AITimeoutError, get_response, get_triage_result
+from services.ai_service import (
+    AITimeoutError,
+    get_response,
+    get_safe_response,
+    get_triage_result,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -265,6 +270,11 @@ def run_triage(request: TriageRequest, email: str, db: Session) -> dict:
     # Conversation memory: a new conversation starts with no history.
     history = []
 
+    # A follow-up in a conversation that already has a ticket continues
+    # that ticket; only a new support request creates a ticket.
+    original_ticket = None
+    ticket_values = None  # (category, priority, team) of that ticket
+
     # Check ownership BEFORE calling the AI, so a request for someone
     # else's conversation is rejected without using the AI service.
     if request.conversation_id is not None:
@@ -281,6 +291,15 @@ def run_triage(request: TriageRequest, email: str, db: Session) -> dict:
             history = conversation_service.get_recent_messages(
                 db, conversation.id
             )
+
+            original_ticket = conversation_service.get_original_ticket(
+                db, conversation.id
+            )
+
+            if original_ticket is not None:
+                ticket_values = (original_ticket.category.name,
+                                 original_ticket.priority,
+                                 original_ticket.team.name)
 
         except SQLAlchemyError:
             raise DATABASE_ERROR
@@ -299,6 +318,17 @@ def run_triage(request: TriageRequest, email: str, db: Session) -> dict:
                 policy_chunks=policy_chunks,
             )
         )
+
+        if ticket_values is not None:
+            # Follow-up: the ticket keeps its category, priority and team.
+            # The new message is answered (with the conversation as
+            # memory), but it does not re-route or re-prioritise the
+            # ticket. A safe fallback reply is matched to the ticket.
+            safe_fallback = (result.suggested_response
+                             == get_safe_response(result.category))
+            result.category, result.priority, assigned_team = ticket_values
+            if safe_fallback:
+                result.suggested_response = get_safe_response(result.category)
 
         result_dict = result.model_dump()
         result_dict["assigned_team"] = assigned_team
@@ -327,6 +357,7 @@ def run_triage(request: TriageRequest, email: str, db: Session) -> dict:
             message=request.message,
             result=result,
             assigned_team=assigned_team,
+            existing_ticket=original_ticket,
         )
 
     except LookupError:
@@ -344,6 +375,10 @@ def run_triage(request: TriageRequest, email: str, db: Session) -> dict:
 
     result_dict["ticket_id"] = ticket_id
     result_dict["conversation_id"] = conversation_id
+    # "created" for a new support request, "continued" for a follow-up
+    result_dict["ticket_status"] = (
+        "continued" if original_ticket is not None else "created"
+    )
 
     return result_dict
 

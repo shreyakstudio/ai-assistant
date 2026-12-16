@@ -192,8 +192,10 @@ class ConversationMemoryTests(TestDatabaseCase):
         conversation = self.session.get(self.models.Conversation,
                                         first["conversation_id"])
         self.assertEqual(len(conversation.messages), 4)
-        self.assertEqual(len(conversation.tickets), 2)
+        # A follow-up continues the conversation's original ticket
+        self.assertEqual(len(conversation.tickets), 1)
         self.assertEqual(second["conversation_id"], first["conversation_id"])
+        self.assertEqual(second["ticket_id"], first["ticket_id"])
 
     def test_memory_instructions_are_in_the_system_prompt(self):
         self.triage("I want a refund.")

@@ -282,6 +282,7 @@ class ConversationPersistenceTests(unittest.TestCase):
         first = self.triage("I was charged twice.",
                             email="alice@example.com").json()
 
+        # The AI would classify the follow-up differently on its own
         self.mock_ai.return_value = fake_triage(
             "Refund & Cancellation", "Medium", "Refunds Support")
         second = self.triage("Also, how do refunds work?",
@@ -289,15 +290,158 @@ class ConversationPersistenceTests(unittest.TestCase):
                              conversation_id=first["conversation_id"]).json()
 
         self.assertEqual(second["conversation_id"], first["conversation_id"])
-        self.assertNotEqual(second["ticket_id"], first["ticket_id"])
         self.assertEqual(self.user_count("alice@example.com"), 1)
 
         conversation = self.session.get(self.models.Conversation,
                                         first["conversation_id"])
         self.assertEqual(len(conversation.messages), 4)
-        self.assertEqual(len(conversation.tickets), 2)
         self.assertEqual(conversation.messages[2].content,
                          "Also, how do refunds work?")
+
+    # Follow-ups continue the original ticket (regression: a follow-up
+    # in a Payment Issues conversation used to open a new ticket)
+
+    def test_follow_up_keeps_the_original_ticket(self):
+        tickets_before = self.count(self.models.Ticket)
+        first = self.triage("I was charged twice.").json()
+
+        self.mock_ai.return_value = fake_triage(
+            "Refund & Cancellation", "Medium", "Refunds Support")
+        second = self.triage("It still has not been fixed.",
+                             conversation_id=first["conversation_id"]).json()
+
+        self.assertEqual(first["ticket_status"], "created")
+        self.assertEqual(second["ticket_status"], "continued")
+        self.assertEqual(second["ticket_id"], first["ticket_id"])
+        self.assertEqual(second["conversation_id"], first["conversation_id"])
+        self.assertEqual(self.count(self.models.Ticket), tickets_before + 1)
+
+        # Category, priority and team stay those of the original ticket
+        self.assertEqual(second["category"], "Payment Issues")
+        self.assertEqual(second["priority"], "High")
+        self.assertEqual(second["assigned_team"], "Payments Support")
+
+        conversation = self.session.get(self.models.Conversation,
+                                        first["conversation_id"])
+        self.assertEqual(len(conversation.tickets), 1)
+        ticket = conversation.tickets[0]
+        self.assertEqual(ticket.id, first["ticket_id"])
+        self.assertEqual(ticket.category.name, "Payment Issues")
+        self.assertEqual(ticket.priority, "High")
+        self.assertEqual(ticket.team.name, "Payments Support")
+        self.assertEqual(ticket.original_message, "I was charged twice.")
+
+    def test_follow_up_is_saved_as_new_messages_in_the_same_conversation(self):
+        first = self.triage("I was charged twice.").json()
+        self.mock_ai.return_value = fake_triage(
+            "Refund & Cancellation", "Medium", "Refunds Support")
+        self.triage("It still has not been fixed.",
+                    conversation_id=first["conversation_id"])
+
+        conversation = self.session.get(self.models.Conversation,
+                                        first["conversation_id"])
+        self.assertEqual([m.role for m in conversation.messages],
+                         ["user", "assistant", "user", "assistant"])
+        self.assertEqual(conversation.messages[2].content,
+                         "It still has not been fixed.")
+        reply = conversation.messages[3].content
+        self.assertIn("Category: Payment Issues", reply)
+        self.assertIn("Priority: High", reply)
+        self.assertIn("Assigned team: Payments Support", reply)
+
+    def test_follow_up_answer_uses_the_conversation_history(self):
+        first = self.triage("I was charged twice.").json()
+        self.triage("It still has not been fixed.",
+                    conversation_id=first["conversation_id"])
+
+        history = self.mock_ai.call_args.kwargs["history"]
+        self.assertEqual([m["role"] for m in history],
+                         ["user", "assistant"])
+        self.assertEqual(history[0]["content"], "I was charged twice.")
+        self.assertEqual(self.mock_ai.call_args.args[0],
+                         "It still has not been fixed.")
+
+    def test_new_requests_create_new_tickets(self):
+        tickets_before = self.count(self.models.Ticket)
+        first = self.triage("I was charged twice.").json()
+        second = self.triage("My account is locked.").json()
+
+        self.assertEqual(first["ticket_status"], "created")
+        self.assertEqual(second["ticket_status"], "created")
+        self.assertNotEqual(second["ticket_id"], first["ticket_id"])
+        self.assertNotEqual(second["conversation_id"],
+                            first["conversation_id"])
+        self.assertEqual(self.count(self.models.Ticket), tickets_before + 2)
+
+    def test_new_request_after_a_follow_up_still_creates_a_ticket(self):
+        first = self.triage("I was charged twice.").json()
+        follow_up = self.triage("Any update?",
+                                conversation_id=first["conversation_id"]).json()
+        new = self.triage("A different problem.").json()
+
+        self.assertEqual(follow_up["ticket_id"], first["ticket_id"])
+        self.assertEqual(new["ticket_status"], "created")
+        self.assertNotIn(new["ticket_id"], (first["ticket_id"],))
+
+    def test_follow_up_retry_with_the_same_request_id_saves_once(self):
+        import uuid
+
+        first = self.triage("I was charged twice.").json()
+        messages_before = self.count(self.models.Message)
+        request_id = str(uuid.uuid4())
+
+        one = self.triage("Any update?", request_id=request_id,
+                          conversation_id=first["conversation_id"]).json()
+        two = self.triage("Any update?", request_id=request_id,
+                          conversation_id=first["conversation_id"]).json()
+
+        self.assertEqual(one["ticket_id"], first["ticket_id"])
+        self.assertEqual(two["ticket_id"], first["ticket_id"])
+        self.assertEqual(self.count(self.models.Message), messages_before + 2)
+
+    def test_follow_up_safe_fallback_matches_the_ticket_category(self):
+        from services.ai_service import get_safe_response
+
+        first = self.triage("I was charged twice.").json()
+
+        result, team, method, tools = fake_triage(
+            "Refund & Cancellation", "Medium", "Refunds Support")
+        result.suggested_response = get_safe_response(
+            "Refund & Cancellation")
+        self.mock_ai.return_value = (result, team, method, tools)
+
+        second = self.triage("Any update?",
+                             conversation_id=first["conversation_id"]).json()
+
+        self.assertEqual(second["suggested_response"],
+                         get_safe_response("Payment Issues"))
+
+    def test_conversation_with_several_tickets_continues_the_first(self):
+        first = self.triage("I was charged twice.").json()
+        conversation = self.session.get(self.models.Conversation,
+                                        first["conversation_id"])
+        original = conversation.tickets[0]
+
+        # A conversation saved before this fix can hold two tickets
+        extra = self.models.Ticket(
+            conversation=conversation,
+            category=original.category,
+            team=original.team,
+            priority="Low",
+            summary="Older follow-up ticket.",
+            suggested_response="Thanks.",
+            original_message="Older follow-up.",
+        )
+        self.session.add(extra)
+        self.session.commit()
+        tickets_before = self.count(self.models.Ticket)
+
+        second = self.triage("Any update?",
+                             conversation_id=first["conversation_id"]).json()
+
+        self.assertEqual(second["ticket_id"], first["ticket_id"])
+        self.assertEqual(second["priority"], "High")
+        self.assertEqual(self.count(self.models.Ticket), tickets_before)
 
     def test_cannot_continue_another_users_conversation(self):
         alice = self.triage(email="alice@example.com").json()

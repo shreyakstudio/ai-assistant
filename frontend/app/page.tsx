@@ -6,6 +6,7 @@ import { redirect } from "next/navigation";
 import { auth, signOut } from "@/auth";
 import { isStaffEmail, normalizeEmail } from "@/lib/staff";
 
+import { Wordmark, buttonPrimary } from "./components/ui";
 import TriageApp from "./triage-app";
 
 async function signOutAction() {
@@ -24,18 +25,18 @@ export default async function Home() {
   // Someone removed from STAFF_EMAILS after signing in
   if (!isStaffEmail(email)) {
     return (
-      <main className="min-h-screen bg-linear-to-b from-violet-50 via-slate-50 to-slate-50 px-4 py-8">
-        <div className="mx-auto max-w-xl rounded-2xl border border-violet-100 bg-white p-8 shadow-sm">
-          <p className="text-sm font-medium text-violet-700">Support for Sakhi AI</p>
-          <h1 className="mt-1 text-2xl font-semibold text-slate-900">Not authorized</h1>
-          <p className="mt-4 text-slate-600">
+      <main className="flex min-h-dvh items-center justify-center bg-ivory px-5 py-12">
+        <div className="w-full max-w-md rounded-3xl border border-sand/80 bg-white p-8 shadow-soft sm:p-10">
+          <Wordmark />
+          <p className="mt-8 text-xs font-medium uppercase tracking-[0.1em] text-stone">
+            Support for Sakhi AI
+          </p>
+          <h1 className="mt-2 font-serif text-[1.7rem] leading-tight text-ink">Not authorized</h1>
+          <p className="mt-3 text-[15px] leading-7 text-ink-soft">
             This account is not approved to use the support triage tool.
           </p>
-          <form action={signOutAction} className="mt-6">
-            <button
-              type="submit"
-              className="rounded-lg bg-violet-600 px-4 py-2 font-medium text-white transition hover:bg-violet-700"
-            >
+          <form action={signOutAction} className="mt-8">
+            <button type="submit" className={`${buttonPrimary} px-5 py-2.5 text-sm`}>
               Sign out
             </button>
           </form>

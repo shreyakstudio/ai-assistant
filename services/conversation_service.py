@@ -88,6 +88,23 @@ def get_recent_messages(db: Session, conversation_id: int,
     ]
 
 
+def get_original_ticket(db: Session, conversation_id: int) -> Ticket | None:
+    """
+    The ticket a conversation was opened with (its first ticket), or None.
+
+    Follow-up messages continue this ticket instead of creating a new one.
+    Only call this after checking that the conversation belongs to the
+    user (get_user_conversation).
+    """
+
+    return db.scalar(
+        select(Ticket)
+        .where(Ticket.conversation_id == conversation_id)
+        .order_by(Ticket.id)
+        .limit(1)
+    )
+
+
 def format_assistant_message(result: TriageResult, assigned_team: str) -> str:
     """The text saved as the assistant's reply in the conversation."""
 
@@ -102,14 +119,21 @@ def format_assistant_message(result: TriageResult, assigned_team: str) -> str:
 
 def save_triage(db: Session, email: str, conversation_id: int | None,
                 message: str, result: TriageResult,
-                assigned_team: str) -> tuple[int, int]:
+                assigned_team: str,
+                existing_ticket: Ticket | None = None) -> tuple[int, int]:
     """
     Save one triaged support issue in a single transaction:
     the user (if new), the conversation (if new), the user's message,
-    the assistant's reply and a ticket.
+    the assistant's reply and, for a new support request, a ticket.
+
+    existing_ticket: for a follow-up in a conversation that already has a
+    ticket. The two messages are added to the conversation and the
+    existing ticket is continued: no new ticket is created and the
+    existing ticket is not changed.
 
     Returns (ticket_id, conversation_id).
-    Raises LookupError if conversation_id is not this user's.
+    Raises LookupError if conversation_id is not this user's, or if
+    existing_ticket does not belong to that conversation.
     """
 
     try:
@@ -148,16 +172,22 @@ def save_triage(db: Session, email: str, conversation_id: int | None,
                     content=format_assistant_message(result, assigned_team))
         )
 
-        ticket = Ticket(
-            conversation=conversation,
-            category=category,
-            team=team,
-            priority=result.priority,
-            summary=result.summary,
-            suggested_response=result.suggested_response,
-            original_message=message,
-        )
-        db.add(ticket)
+        if existing_ticket is not None:
+            # A follow-up continues the conversation's ticket
+            if existing_ticket.conversation_id != conversation.id:
+                raise LookupError("Ticket not found in this conversation.")
+            ticket = existing_ticket
+        else:
+            ticket = Ticket(
+                conversation=conversation,
+                category=category,
+                team=team,
+                priority=result.priority,
+                summary=result.summary,
+                suggested_response=result.suggested_response,
+                original_message=message,
+            )
+            db.add(ticket)
 
         db.commit()
 

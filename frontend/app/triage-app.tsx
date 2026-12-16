@@ -1,7 +1,21 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
+
+import { isPriority, type Priority } from "@/lib/conversation-format";
+
+import Composer from "./components/composer";
+import ConversationView from "./components/conversation-view";
+import HomeView from "./components/home-view";
+import { AlertIcon, MenuIcon, PlusIcon } from "./components/icons";
+import Sidebar from "./components/sidebar";
+import type {
+  AuthProblem,
+  ConversationDetails,
+  ConversationSummary,
+  TriageResult,
+} from "./components/types";
+import { BrandMark, buttonGhost } from "./components/ui";
 
 // The browser only talks to this app's own server routes. They check the
 // signed-in session and forward the request to the FastAPI backend with
@@ -16,42 +30,6 @@ const MAX_MESSAGE_CHARS = 4000;
 // which does not claim an official affiliation.
 const SAKHI_CHAT_URL = "https://www.trysakhi.com/chat";
 const SIGN_IN_PATH = "/api/auth/signin";
-
-type Source = {
-  title: string;
-  filename: string;
-  label: string;
-};
-
-type TriageResult = {
-  category: string;
-  priority: "Low" | "Medium" | "High";
-  summary: string;
-  suggested_response: string;
-  assigned_team: string;
-  ticket_id: number | null;
-  conversation_id: number | null;
-  sources: Source[];
-  policy_status: "found" | "no_relevant_policy" | "unavailable";
-};
-
-type ConversationSummary = {
-  id: number;
-  title: string | null;
-  updated_at: string;
-};
-
-type ConversationDetails = {
-  id: number;
-  title: string | null;
-  messages: { id: number; role: "user" | "assistant"; content: string }[];
-  tickets: {
-    id: number;
-    category: string;
-    priority: string;
-    assigned_team: string;
-  }[];
-};
 
 class ApiError extends Error {
   constructor(message: string, readonly status: number) {
@@ -76,8 +54,6 @@ async function readJson<T>(res: Response): Promise<T> {
   return data as T;
 }
 
-type AuthProblem = "expired" | "forbidden" | null;
-
 export default function TriageApp({
   email,
   signOutAction,
@@ -92,9 +68,18 @@ export default function TriageApp({
 
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [historyLoaded, setHistoryLoaded] = useState(false);
+  const [historyFailed, setHistoryFailed] = useState(false);
   const [activeConversation, setActiveConversation] =
     useState<ConversationDetails | null>(null);
   const [authProblem, setAuthProblem] = useState<AuthProblem>(null);
+
+  // Presentation only: the message being sent (shown while waiting), the
+  // latest known priority per conversation, and the mobile menu.
+  const [submitted, setSubmitted] = useState<{ text: string; baseCount: number } | null>(null);
+  const [priorities, setPriorities] = useState<Record<number, Priority>>({});
+  const [menuOpen, setMenuOpen] = useState(false);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
 
   // The id of the last message that did not succeed. Sending the same
   // message again reuses it, so the backend returns the first result
@@ -118,6 +103,7 @@ export default function TriageApp({
       setConversations(await readJson<ConversationSummary[]>(res));
       setHistoryLoaded(true);
     } catch (err) {
+      setHistoryFailed(true);
       handleError(err, "Unable to load history.");
     }
   }, [handleError]);
@@ -130,13 +116,31 @@ export default function TriageApp({
     load();
   }, [loadConversations]);
 
+  // Close the mobile menu with Escape
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [menuOpen]);
+
+  const rememberPriority = (conversationId: number, priority: unknown) => {
+    if (isPriority(priority)) {
+      setPriorities((known) => ({ ...known, [conversationId]: priority }));
+    }
+  };
+
   const openConversation = async (conversationId: number) => {
     setError("");
 
     try {
       const res = await fetch(`${API_BASE}/conversations/${conversationId}`);
-      setActiveConversation(await readJson<ConversationDetails>(res));
+      const details = await readJson<ConversationDetails>(res);
+      setActiveConversation(details);
       setResult(null);
+      rememberPriority(details.id, details.tickets.at(-1)?.priority);
     } catch (err) {
       handleError(err, "Unable to load the conversation.");
     }
@@ -166,6 +170,7 @@ export default function TriageApp({
     setLoading(true);
     setError("");
     setResult(null);
+    setSubmitted({ text: userMessage, baseCount: activeConversation?.messages.length ?? 0 });
 
     try {
       const res = await fetch(`${API_BASE}/triage`, {
@@ -187,6 +192,7 @@ export default function TriageApp({
 
       // Show the updated conversation and history list
       if (data.conversation_id) {
+        rememberPriority(data.conversation_id, data.priority);
         await openConversation(data.conversation_id);
         setResult(data);
       }
@@ -199,339 +205,198 @@ export default function TriageApp({
     }
   };
 
-  const priorityStyle = {
-    Low: "bg-green-100 text-green-800",
-    Medium: "bg-yellow-100 text-yellow-800",
-    High: "bg-red-100 text-red-800",
+  // Navigation helpers (they also close the mobile menu)
+  const focusComposer = () => requestAnimationFrame(() => textareaRef.current?.focus());
+
+  const newRequest = () => {
+    startNewConversation();
+    setSubmitted(null);
+    setMenuOpen(false);
+    focusComposer();
   };
 
-  const showWelcome = !activeConversation && !result;
+  const selectConversation = (id: number) => {
+    setMenuOpen(false);
+    setSubmitted(null);
+    openConversation(id);
+  };
 
-  return (
-    <main className="min-h-screen bg-linear-to-b from-violet-50 via-slate-50 to-slate-50 px-4 py-8 sm:px-6">
-      <div className="mx-auto max-w-3xl rounded-2xl border border-violet-100 bg-white p-6 shadow-sm sm:p-8">
+  const applyExample = (text: string) => {
+    setMessage(text);
+    focusComposer();
+  };
 
-        {/* Brand header */}
-        <header className="mb-6 flex flex-col gap-4 border-b border-slate-100 pb-6 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-center gap-3">
-            <div
-              aria-hidden="true"
-              className="flex h-11 w-11 items-center justify-center rounded-xl bg-violet-600 text-lg font-bold text-white"
-            >
-              S
-            </div>
-            <div>
-              <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
-                Sakhi AI
-              </h1>
-              <p className="text-sm text-slate-500">Intelligent Support Assistant</p>
-            </div>
-          </div>
-          <span className="self-start rounded-full bg-violet-50 px-3 py-1 text-xs font-medium text-violet-700 ring-1 ring-violet-200 sm:self-center">
-            Support for Sakhi AI
-          </span>
-        </header>
+  const inConversation = Boolean(activeConversation || result || loading);
 
-        {/* Signed-in staff member */}
-        <div className="mb-6 flex flex-col gap-3 rounded-xl bg-slate-50 p-4 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-sm text-slate-700">
-            Signed in as <span className="font-semibold text-slate-900">{email}</span>
-            <span className="block text-xs text-slate-500">
-              Your conversations are only visible to your account.
-            </span>
-          </p>
-          <form action={signOutAction}>
-            <button
-              type="submit"
-              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300"
-            >
-              Sign out
-            </button>
-          </form>
-        </div>
+  // Each screen starts at the top
+  useEffect(() => {
+    if (!inConversation) mainRef.current?.scrollTo({ top: 0 });
+  }, [inConversation]);
+  const canSubmit = !loading && Boolean(message.trim()) && authProblem === null;
 
-        {/* Welcome: shown until a conversation is opened or a result arrives */}
-        {showWelcome && (
-          <section className="mb-6 rounded-xl border border-violet-100 bg-violet-50/60 p-5">
-            <h2 className="text-base font-semibold text-slate-900">
-              Welcome to Support for Sakhi AI
-            </h2>
-            <p className="mt-2 text-sm leading-6 text-slate-600">
-              This assistant helps you submit customer support queries for{" "}
-              <a
-                href={SAKHI_CHAT_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="font-medium text-violet-700 underline decoration-violet-300 underline-offset-2 hover:text-violet-800"
-              >
-                Sakhi AI
-              </a>
-              . Describe the issue below: it is categorized, prioritized and
-              routed to the right support team, with a suggested response you
-              can review before replying.
-            </p>
-          </section>
-        )}
-
+  const notices =
+    authProblem || error ? (
+      <div className="space-y-3">
         {authProblem && (
-          <div className="mb-6 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-            {authProblem === "expired" ? (
-              <>
-                Your session has expired.{" "}
-                {/* A plain GET form: a full page load of the Auth.js sign-in route */}
-                <form method="get" action={SIGN_IN_PATH} className="inline">
-                  <input type="hidden" name="callbackUrl" value="/" />
-                  <button type="submit" className="font-semibold underline">
-                    Sign in again
-                  </button>
-                </form>{" "}
-                to continue. Your typed message has been kept.
-              </>
-            ) : (
-              <>
-                Your account is no longer approved to use this tool. Please
-                contact an administrator, or sign out.
-              </>
-            )}
-          </div>
-        )}
-
-        {/* Conversation history */}
-        {historyLoaded && (
-          <div className="mb-6 rounded-xl border border-slate-200 p-4">
-            <div className="mb-3 flex items-center justify-between gap-3">
-              <h2 className="font-semibold text-slate-900">
-                Conversation History
-              </h2>
-              <button
-                onClick={startNewConversation}
-                className="rounded-lg border border-violet-200 bg-white px-3 py-1.5 text-sm font-medium text-violet-700 transition hover:bg-violet-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300"
-              >
-                New Conversation
-              </button>
-            </div>
-
-            {conversations.length === 0 ? (
-              <p className="text-sm text-slate-500">No conversations yet.</p>
-            ) : (
-              <ul className="max-h-48 space-y-2 overflow-y-auto">
-                {conversations.map((conversation) => (
-                  <li key={conversation.id}>
-                    <button
-                      onClick={() => openConversation(conversation.id)}
-                      className={`w-full rounded-lg px-3 py-2 text-left text-sm transition hover:bg-violet-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300 ${
-                        activeConversation?.id === conversation.id
-                          ? "bg-violet-100 font-semibold text-violet-900"
-                          : "bg-slate-50 text-slate-700"
-                      }`}
-                    >
-                      {conversation.title || `Conversation ${conversation.id}`}
-                      <span className="block text-xs font-normal text-slate-500">
-                        Last activity:{" "}
-                        {new Date(conversation.updated_at).toLocaleString()}
-                      </span>
+          <div
+            role="alert"
+            className="flex gap-3 rounded-2xl border border-honey/60 bg-butter/60 px-4 py-3 text-sm leading-6 text-honey-deep"
+          >
+            <AlertIcon className="mt-0.5 shrink-0" />
+            <p>
+              {authProblem === "expired" ? (
+                <>
+                  Your session has expired.{" "}
+                  {/* A plain GET form: a full page load of the Auth.js sign-in route */}
+                  <form method="get" action={SIGN_IN_PATH} className="inline">
+                    <input type="hidden" name="callbackUrl" value="/" />
+                    <button type="submit" className="font-semibold underline underline-offset-2">
+                      Sign in again
                     </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        )}
-
-        {/* Active conversation */}
-        {activeConversation && (
-          <div className="mb-6 rounded-xl border border-slate-200 p-4">
-            <h2 className="mb-3 font-semibold text-slate-900">
-              Current conversation:{" "}
-              {activeConversation.title || `#${activeConversation.id}`}
-            </h2>
-
-            <div className="max-h-72 space-y-3 overflow-y-auto">
-              {activeConversation.messages.map((msg) => (
-                <div
-                  key={msg.id}
-                  className={`whitespace-pre-line rounded-xl p-3 text-sm ${
-                    msg.role === "user"
-                      ? "ml-8 bg-violet-600 text-white"
-                      : "mr-8 bg-slate-100 text-slate-800"
-                  }`}
-                >
-                  <p className="mb-1 text-xs font-semibold opacity-80">
-                    {msg.role === "user" ? "Customer" : "Triage Agent"}
-                  </p>
-                  {msg.content}
-                </div>
-              ))}
-            </div>
-
-            <p className="mt-3 text-xs text-slate-500">
-              Tickets in this conversation:{" "}
-              {activeConversation.tickets
-                .map((t) => `#${t.id} ${t.category} (${t.priority})`)
-                .join(", ") || "none"}
+                  </form>{" "}
+                  to continue. Your typed message has been kept.
+                </>
+              ) : (
+                <>
+                  Your account is no longer approved to use this tool. Please contact an
+                  administrator, or sign out.
+                </>
+              )}
             </p>
           </div>
-        )}
-
-        <div className="mb-4">
-          <div className="mb-2 flex items-baseline justify-between gap-3">
-            <label htmlFor="support-query" className="text-sm font-medium text-slate-700">
-              {activeConversation ? "Follow-up message" : "Support query"}
-            </label>
-            <span className="text-xs text-slate-400">
-              {message.length} / {MAX_MESSAGE_CHARS}
-            </span>
-          </div>
-
-          {/*
-            Explicit colours: dark text on a white field, grey placeholder.
-            The field must not inherit the page text colour.
-          */}
-          <textarea
-            id="support-query"
-            value={message}
-            onChange={(e) => setMessage(e.target.value)}
-            placeholder={
-              activeConversation
-                ? "Continue this conversation..."
-                : "Describe the customer's support issue..."
-            }
-            rows={4}
-            maxLength={MAX_MESSAGE_CHARS}
-            className="block w-full resize-y rounded-xl border border-slate-300 bg-white p-4 text-base leading-6 text-slate-900 caret-violet-600 shadow-sm outline-none transition placeholder:text-slate-400 focus:border-violet-500 focus:ring-4 focus:ring-violet-100 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
-          />
-        </div>
-
-        <button
-          onClick={sendMessage}
-          disabled={loading || !message.trim() || authProblem !== null}
-          className="w-full rounded-xl bg-violet-600 px-6 py-3 font-semibold text-white shadow-sm transition hover:bg-violet-700 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-violet-200 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500 disabled:shadow-none"
-        >
-          {loading ? "Analyzing issue..." : "Analyze Support Issue"}
-        </button>
-
-        {loading && (
-          <p className="mt-6 text-center text-sm text-slate-500">
-            Analyzing and routing the support request...
-          </p>
         )}
 
         {error && (
-          <div className="mt-6 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
-            {error}
+          <div
+            role="alert"
+            className="flex gap-3 rounded-2xl border border-[#efc4bc] bg-[#fcefec] px-4 py-3 text-sm leading-6 text-[#8a2a1d]"
+          >
+            <AlertIcon className="mt-0.5 shrink-0" />
+            <p>{error}</p>
           </div>
         )}
+      </div>
+    ) : null;
 
-        {result && (
-          <section className="mt-8 space-y-5">
+  const composer = (
+    <Composer
+      variant={inConversation ? "dock" : "hero"}
+      value={message}
+      onChange={setMessage}
+      onSubmit={sendMessage}
+      canSubmit={canSubmit}
+      loading={loading}
+      maxLength={MAX_MESSAGE_CHARS}
+      label={activeConversation ? "Follow-up message" : "Support query"}
+      placeholder={
+        activeConversation
+          ? "Continue this conversation..."
+          : "Describe the customer's support issue..."
+      }
+      textareaRef={textareaRef}
+    />
+  );
 
-            {/*
-              Only the customer-facing reply and the triage outcome are
-              shown. Internal processing (routing method, agent tool
-              calls, retrieved policy text) is never displayed.
-            */}
+  const sidebarProps = {
+    email,
+    signOutAction,
+    conversations,
+    historyLoaded,
+    historyFailed,
+    activeId: activeConversation?.id ?? null,
+    onHome: !inConversation,
+    priorities,
+    onNewRequest: newRequest,
+    onOpenConversation: selectConversation,
+  };
 
-            {/* 1. The reply the support employee can send */}
-            <div className="rounded-xl border border-violet-200 bg-violet-50/40 p-4">
-              <h2 className="font-semibold text-slate-900">
-                Suggested response to customer
-              </h2>
-              <p className="mb-3 mt-1 text-xs text-slate-500">
-                Review before sending.
-              </p>
-              <div className="prose prose-sm max-w-none text-slate-800">
-                <ReactMarkdown>
-                  {result.suggested_response}
-                </ReactMarkdown>
-              </div>
-            </div>
+  return (
+    <div className="flex h-dvh w-full overflow-hidden bg-ivory">
+      {/* Desktop sidebar */}
+      <aside className="hidden w-[18rem] shrink-0 border-r border-sand/70 bg-cream/70 lg:block">
+        <Sidebar {...sidebarProps} />
+      </aside>
 
-            {/* 2. Internal triage metadata, kept separate from the reply */}
-            <div className="rounded-xl border border-slate-200 p-4">
-              <h2 className="font-semibold text-slate-900">
-                Internal triage
-              </h2>
-              <p className="mb-3 mt-1 text-xs text-slate-500">
-                For the support team only. Not part of the customer reply.
-              </p>
+      {/* Mobile and tablet menu */}
+      <div
+        className={`fixed inset-0 z-40 lg:hidden ${menuOpen ? "" : "pointer-events-none"}`}
+        aria-hidden={!menuOpen}
+        inert={!menuOpen}
+      >
+        <div
+          onClick={() => setMenuOpen(false)}
+          className={`absolute inset-0 bg-ink/25 backdrop-blur-[2px] transition-opacity duration-300 ${
+            menuOpen ? "opacity-100" : "opacity-0"
+          }`}
+        />
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Menu"
+          className={`absolute inset-y-0 left-0 w-[86%] max-w-[19rem] bg-cream shadow-lift transition-transform duration-300 ease-out ${
+            menuOpen ? "translate-x-0" : "-translate-x-full"
+          }`}
+        >
+          <Sidebar {...sidebarProps} onClose={() => setMenuOpen(false)} />
+        </div>
+      </div>
 
-              <dl className="grid gap-3 sm:grid-cols-2">
-                <div className="rounded-lg bg-slate-50 p-3">
-                  <dt className="text-sm text-slate-500">Category</dt>
-                  <dd className="mt-1 font-semibold text-slate-900">
-                    {result.category}
-                  </dd>
-                </div>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex items-center justify-between border-b border-sand/70 bg-ivory/90 px-3 py-2.5 backdrop-blur lg:hidden">
+          <button
+            type="button"
+            onClick={() => setMenuOpen(true)}
+            aria-label="Open menu"
+            aria-expanded={menuOpen}
+            className={`${buttonGhost} h-10 w-10`}
+          >
+            <MenuIcon size={20} />
+          </button>
+          <span className="flex items-center gap-2">
+            <BrandMark size={26} />
+            <span className="font-serif text-lg text-ink">
+              Sakhi <span className="text-sakhi">AI</span>
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={newRequest}
+            aria-label="New support request"
+            className={`${buttonGhost} h-10 w-10`}
+          >
+            <PlusIcon size={20} />
+          </button>
+        </header>
 
-                <div className="rounded-lg bg-slate-50 p-3">
-                  <dt className="text-sm text-slate-500">Priority</dt>
-                  <dd className="mt-1">
-                    <span
-                      className={`inline-block rounded-full px-3 py-0.5 text-sm font-semibold ${priorityStyle[result.priority]}`}
-                    >
-                      {result.priority}
-                    </span>
-                  </dd>
-                </div>
+        <main ref={mainRef} className="min-h-0 flex-1 overflow-y-auto">
+          {inConversation ? (
+            <ConversationView
+              conversation={activeConversation}
+              result={result}
+              loading={loading}
+              submitted={submitted}
+              notices={notices}
+            />
+          ) : (
+            <HomeView
+              composer={composer}
+              notices={notices}
+              sakhiUrl={SAKHI_CHAT_URL}
+              conversations={conversations}
+              historyLoaded={historyLoaded}
+              priorities={priorities}
+              onExample={applyExample}
+              onOpenConversation={selectConversation}
+            />
+          )}
+        </main>
 
-                <div className="rounded-lg bg-slate-50 p-3">
-                  <dt className="text-sm text-slate-500">Assigned team</dt>
-                  <dd className="mt-1 font-semibold text-slate-900">
-                    {result.assigned_team}
-                  </dd>
-                </div>
-
-                <div className="rounded-lg bg-slate-50 p-3">
-                  <dt className="text-sm text-slate-500">Ticket</dt>
-                  <dd className="mt-1 font-semibold text-slate-900">
-                    {result.ticket_id ? `#${result.ticket_id} · Created` : "Not created"}
-                  </dd>
-                </div>
-
-                <div className="rounded-lg bg-slate-50 p-3 sm:col-span-2">
-                  <dt className="text-sm text-slate-500">Issue summary</dt>
-                  <dd className="mt-1 text-slate-700">{result.summary}</dd>
-                </div>
-              </dl>
-            </div>
-
-            {/* 3. Policy references (document titles only, no retrieved text) */}
-            <div className="rounded-xl border border-slate-200 p-4">
-              <h2 className="mb-2 font-semibold text-slate-900">
-                Policy references
-              </h2>
-
-              {result.sources.length > 0 ? (
-                <ul className="space-y-2">
-                  {result.sources.map((source) => (
-                    <li
-                      key={source.filename}
-                      className="flex flex-wrap items-center gap-2 text-sm text-slate-700"
-                    >
-                      <span className="font-semibold">{source.title}</span>
-                      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-800">
-                        {source.label}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="text-sm text-slate-500">
-                  {result.policy_status === "unavailable"
-                    ? "The policy lookup was unavailable, so no policy information was used."
-                    : "No matching sample policy was found for this issue."}
-                </p>
-              )}
-
-              <p className="mt-2 text-xs text-slate-500">
-                These are fictional sample policies written for this
-                internship project, not real company policies.
-              </p>
-            </div>
-
-          </section>
+        {inConversation && (
+          <div className="border-t border-sand/60 bg-ivory/95 px-3 pb-3 pt-3 backdrop-blur sm:px-8 sm:pb-5">
+            <div className="mx-auto max-w-3xl">{composer}</div>
+          </div>
         )}
       </div>
-    </main>
+    </div>
   );
 }

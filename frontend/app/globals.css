@@ -1,27 +1,91 @@
 @import "tailwindcss";
 
 /*
- * The interface is designed for a light background (white cards on a
- * light page), so it always uses light colours. Previously the text
- * colour switched to near-white when the computer used dark mode, which
- * made typed text in the query box almost invisible on its white
- * background.
+ * Sakhi AI design system: warm ivory surfaces, deep ink text, a soft
+ * honey accent and Sakhi violet used sparingly for the brand.
+ *
+ * The interface is light-only on purpose. Earlier, the text colour
+ * switched to near-white when the computer used dark mode, which made
+ * typed text almost invisible on the white query box.
  */
 :root {
-  --background: #f8fafc;
-  --foreground: #0f172a;
   color-scheme: light;
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
+  --font-serif: var(--font-fraunces), Georgia, "Times New Roman", serif;
+}
+
+@theme {
+  /* Surfaces */
+  --color-ivory: #fbf8f2;
+  --color-cream: #f5efe4;
+  --color-parchment: #ece4d5;
+  --color-sand: #e4dac7;
+
+  /* Text */
+  --color-ink: #1b2233;
+  --color-ink-soft: #3c4456;
+  --color-stone: #676c7a;
+
+  /* Accents */
+  --color-butter: #f8ecbd;
+  --color-honey: #e8c35a;
+  --color-honey-deep: #6f5200;
+  --color-sakhi: #6247d1;
+  --color-sakhi-soft: #efebfc;
+
+  --shadow-soft: 0 1px 2px rgb(27 34 51 / 0.04), 0 6px 20px -8px rgb(27 34 51 / 0.12);
+  --shadow-lift: 0 1px 2px rgb(27 34 51 / 0.05), 0 14px 32px -12px rgb(27 34 51 / 0.18);
+
+  --animate-rise: rise 0.4s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  --animate-typing: typing 1.2s ease-in-out infinite;
+  --animate-shimmer: shimmer 1.6s ease-in-out infinite;
+
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+
+  @keyframes typing {
+    0%,
+    80%,
+    100% {
+      opacity: 0.25;
+      transform: translateY(0);
+    }
+    40% {
+      opacity: 1;
+      transform: translateY(-2px);
+    }
+  }
+
+  @keyframes shimmer {
+    0%,
+    100% {
+      opacity: 0.55;
+    }
+    50% {
+      opacity: 1;
+    }
+  }
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: var(--font-geist-sans), Arial, Helvetica, sans-serif;
+  background: var(--color-ivory);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+}
+
+::selection {
+  background: var(--color-butter);
+  color: var(--color-ink);
 }

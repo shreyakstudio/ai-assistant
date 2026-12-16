@@ -10,9 +10,11 @@ retrieval-augmented generation (RAG) to decide:
 - **summary**: a short description of the problem
 - **suggested response**: a safe reply the support agent can send
 
-Each triaged issue is saved as a ticket inside a conversation. Follow-up
-messages use the earlier conversation as memory, and answers about policies
-are grounded in sample policy documents.
+Each new support request is saved as a ticket inside a new conversation.
+Follow-up messages continue that conversation and its ticket: they are
+answered with the earlier conversation as memory and saved as new messages,
+while the ticket keeps its ID, category, priority and assigned team. Answers
+about policies are grounded in sample policy documents.
 
 > **Important limitations of this prototype**
 >
@@ -398,7 +400,12 @@ verified token; the API has no `user_email` field or query parameter.
 ```
 
 - `message`: 1–4000 characters (after trimming).
-- `conversation_id` (optional): continue one of your conversations.
+- `conversation_id` (optional): continue one of your conversations. A
+  follow-up does not create a ticket: it is saved as new messages in the
+  conversation and the response returns the conversation's original ticket
+  (same `ticket_id`, category, priority and assigned team) with
+  `"ticket_status": "continued"`. Without it, a new conversation and ticket
+  are created (`"ticket_status": "created"`).
 - `request_id` (optional UUID): the page creates one per message and sends
   it again when the same message is retried. A retry of a request that
   already finished returns the **same** result instead of creating a second
@@ -424,7 +431,8 @@ Example response:
   ],
   "policy_status": "found",
   "ticket_id": 7,
-  "conversation_id": 12
+  "conversation_id": 12,
+  "ticket_status": "created"
 }
 ```
 
@@ -617,7 +625,7 @@ python -m unittest discover tests -v
 |------|--------|
 | `test_triage.py` | Month 2: tools, tool loop, priority rules, validator, 10 scenarios |
 | `test_init_db.py`, `test_seed_db.py` | Database setup and seeding |
-| `test_conversations.py` | Users, conversations, messages, tickets, ownership, 503 handling |
+| `test_conversations.py` | Users, conversations, messages, tickets, ownership, 503 handling; follow-ups keep the original ticket, new requests create one |
 | `test_memory.py` | History sent to the AI, roles, order, 10-message limit, isolation |
 | `test_rag.py` | Sample documents, chunking, ingestion, duplicates, retrieval, threshold, real model |
 | `test_grounding.py` | Policy context in the prompt, timeline grounding, completed-action claims, API sources |
