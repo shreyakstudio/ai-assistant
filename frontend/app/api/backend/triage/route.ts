@@ -1,6 +1,7 @@
 // POST /api/backend/triage -> FastAPI POST /triage (as the signed-in staff member)
 
 import { forwardToBackend, isSameOriginRequest, requireStaffEmail } from "@/lib/backend";
+import { withoutInternalTriageFields } from "@/lib/triage-response";
 
 const MAX_BODY_BYTES = 20_000;
 
@@ -25,5 +26,9 @@ export async function POST(request: Request) {
 
   // The body is passed on as-is: FastAPI validates it and rejects any
   // user_email field. The user's identity is only in the signed token.
-  return forwardToBackend("/triage", { method: "POST", body });
+  // Internal-only fields (routing method, agent tools) are removed from
+  // the answer, so they never reach the browser.
+  return withoutInternalTriageFields(
+    await forwardToBackend("/triage", { method: "POST", body })
+  );
 }

@@ -29,8 +29,6 @@ type TriageResult = {
   summary: string;
   suggested_response: string;
   assigned_team: string;
-  routing_method: string;
-  tools_used: string[];
   ticket_id: number | null;
   conversation_id: number | null;
   sources: Source[];
@@ -427,60 +425,81 @@ export default function TriageApp({
         {result && (
           <section className="mt-8 space-y-5">
 
-            <h2 className="text-xl font-semibold text-slate-900">
-              Triage Results
-            </h2>
+            {/*
+              Only the customer-facing reply and the triage outcome are
+              shown. Internal processing (routing method, agent tool
+              calls, retrieved policy text) is never displayed.
+            */}
 
-            <div className="grid gap-4 sm:grid-cols-2">
-
-              <div className="rounded-xl bg-slate-50 p-4">
-                <p className="text-sm text-slate-500">Category</p>
-                <p className="mt-1 font-semibold text-slate-900">
-                  {result.category}
-                </p>
-              </div>
-
-              <div className="rounded-xl bg-slate-50 p-4">
-                <p className="text-sm text-slate-500">Priority</p>
-                <span
-                  className={`mt-2 inline-block rounded-full px-3 py-1 text-sm font-semibold ${priorityStyle[result.priority]}`}
-                >
-                  {result.priority}
-                </span>
-              </div>
-
-              <div className="rounded-xl bg-slate-50 p-4 sm:col-span-2">
-                <p className="text-sm text-slate-500">Assigned Support Team</p>
-                <p className="mt-1 font-semibold text-slate-900">
-                  {result.assigned_team}
-                </p>
-              </div>
-
-            </div>
-
-            <div className="rounded-xl border border-slate-200 p-4">
-              <h3 className="mb-2 font-semibold text-slate-900">
-                Issue Summary
-              </h3>
-              <p className="text-slate-700">{result.summary}</p>
-            </div>
-
-            <div className="rounded-xl border border-slate-200 p-4">
-              <h3 className="mb-2 font-semibold text-slate-900">
-                Suggested Response
-              </h3>
-              <div className="prose prose-sm max-w-none text-slate-700">
+            {/* 1. The reply the support employee can send */}
+            <div className="rounded-xl border border-violet-200 bg-violet-50/40 p-4">
+              <h2 className="font-semibold text-slate-900">
+                Suggested response to customer
+              </h2>
+              <p className="mb-3 mt-1 text-xs text-slate-500">
+                Review before sending.
+              </p>
+              <div className="prose prose-sm max-w-none text-slate-800">
                 <ReactMarkdown>
                   {result.suggested_response}
                 </ReactMarkdown>
               </div>
             </div>
 
-            {/* Policy sources (RAG) */}
+            {/* 2. Internal triage metadata, kept separate from the reply */}
             <div className="rounded-xl border border-slate-200 p-4">
-              <h3 className="mb-2 font-semibold text-slate-900">
-                Policy Sources Used
-              </h3>
+              <h2 className="font-semibold text-slate-900">
+                Internal triage
+              </h2>
+              <p className="mb-3 mt-1 text-xs text-slate-500">
+                For the support team only. Not part of the customer reply.
+              </p>
+
+              <dl className="grid gap-3 sm:grid-cols-2">
+                <div className="rounded-lg bg-slate-50 p-3">
+                  <dt className="text-sm text-slate-500">Category</dt>
+                  <dd className="mt-1 font-semibold text-slate-900">
+                    {result.category}
+                  </dd>
+                </div>
+
+                <div className="rounded-lg bg-slate-50 p-3">
+                  <dt className="text-sm text-slate-500">Priority</dt>
+                  <dd className="mt-1">
+                    <span
+                      className={`inline-block rounded-full px-3 py-0.5 text-sm font-semibold ${priorityStyle[result.priority]}`}
+                    >
+                      {result.priority}
+                    </span>
+                  </dd>
+                </div>
+
+                <div className="rounded-lg bg-slate-50 p-3">
+                  <dt className="text-sm text-slate-500">Assigned team</dt>
+                  <dd className="mt-1 font-semibold text-slate-900">
+                    {result.assigned_team}
+                  </dd>
+                </div>
+
+                <div className="rounded-lg bg-slate-50 p-3">
+                  <dt className="text-sm text-slate-500">Ticket</dt>
+                  <dd className="mt-1 font-semibold text-slate-900">
+                    {result.ticket_id ? `#${result.ticket_id} · Created` : "Not created"}
+                  </dd>
+                </div>
+
+                <div className="rounded-lg bg-slate-50 p-3 sm:col-span-2">
+                  <dt className="text-sm text-slate-500">Issue summary</dt>
+                  <dd className="mt-1 text-slate-700">{result.summary}</dd>
+                </div>
+              </dl>
+            </div>
+
+            {/* 3. Policy references (document titles only, no retrieved text) */}
+            <div className="rounded-xl border border-slate-200 p-4">
+              <h2 className="mb-2 font-semibold text-slate-900">
+                Policy references
+              </h2>
 
               {result.sources.length > 0 ? (
                 <ul className="space-y-2">
@@ -490,7 +509,6 @@ export default function TriageApp({
                       className="flex flex-wrap items-center gap-2 text-sm text-slate-700"
                     >
                       <span className="font-semibold">{source.title}</span>
-                      <span className="text-slate-500">({source.filename})</span>
                       <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-800">
                         {source.label}
                       </span>
@@ -509,29 +527,6 @@ export default function TriageApp({
                 These are fictional sample policies written for this
                 internship project, not real company policies.
               </p>
-            </div>
-
-            <div className="rounded-xl bg-slate-50 p-4">
-              <h3 className="mb-2 font-semibold text-slate-900">
-                Agent Execution Details
-              </h3>
-
-              <p className="text-sm text-slate-600">
-                Routing Method: {result.routing_method}
-              </p>
-
-              <p className="mt-1 text-sm text-slate-600">
-                Tools Used: {result.tools_used.length
-                  ? result.tools_used.join(", ")
-                  : "Python fallback (no agent tools recorded)"}
-              </p>
-
-              {result.ticket_id && (
-                <p className="mt-1 text-sm text-slate-600">
-                  Ticket #{result.ticket_id} saved in conversation #
-                  {result.conversation_id}
-                </p>
-              )}
             </div>
 
           </section>
