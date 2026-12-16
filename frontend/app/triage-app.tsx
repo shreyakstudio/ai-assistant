@@ -11,6 +11,10 @@ const API_BASE = "/api/backend";
 
 // Same limit as MAX_MESSAGE_CHARS in the backend (main.py)
 const MAX_MESSAGE_CHARS = 4000;
+
+// The product this assistant supports. Worded as "Support for Sakhi AI",
+// which does not claim an official affiliation.
+const SAKHI_CHAT_URL = "https://www.trysakhi.com/chat";
 const SIGN_IN_PATH = "/api/auth/signin";
 
 type Source = {
@@ -203,39 +207,76 @@ export default function TriageApp({
     High: "bg-red-100 text-red-800",
   };
 
+  const showWelcome = !activeConversation && !result;
+
   return (
-    <main className="min-h-screen bg-gray-100 p-6">
-      <div className="mx-auto max-w-3xl rounded-2xl bg-white p-6 shadow-lg">
+    <main className="min-h-screen bg-linear-to-b from-violet-50 via-slate-50 to-slate-50 px-4 py-8 sm:px-6">
+      <div className="mx-auto max-w-3xl rounded-2xl border border-violet-100 bg-white p-6 shadow-sm sm:p-8">
 
-        <h1 className="mb-2 text-3xl font-bold text-gray-800">
-          Intelligent Support Triage Agent
-        </h1>
-
-        <p className="mb-6 text-gray-500">
-          Submit a customer support issue to classify, prioritize,
-          and route it to the appropriate support team.
-        </p>
+        {/* Brand header */}
+        <header className="mb-6 flex flex-col gap-4 border-b border-slate-100 pb-6 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-3">
+            <div
+              aria-hidden="true"
+              className="flex h-11 w-11 items-center justify-center rounded-xl bg-violet-600 text-lg font-bold text-white"
+            >
+              S
+            </div>
+            <div>
+              <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
+                Sakhi AI
+              </h1>
+              <p className="text-sm text-slate-500">Intelligent Support Assistant</p>
+            </div>
+          </div>
+          <span className="self-start rounded-full bg-violet-50 px-3 py-1 text-xs font-medium text-violet-700 ring-1 ring-violet-200 sm:self-center">
+            Support for Sakhi AI
+          </span>
+        </header>
 
         {/* Signed-in staff member */}
-        <div className="mb-6 flex flex-col gap-3 rounded-xl bg-gray-50 p-4 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-sm text-gray-700">
-            Signed in as <span className="font-semibold">{email}</span>
-            <span className="block text-xs text-gray-500">
+        <div className="mb-6 flex flex-col gap-3 rounded-xl bg-slate-50 p-4 sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-sm text-slate-700">
+            Signed in as <span className="font-semibold text-slate-900">{email}</span>
+            <span className="block text-xs text-slate-500">
               Your conversations are only visible to your account.
             </span>
           </p>
           <form action={signOutAction}>
             <button
               type="submit"
-              className="rounded-xl border border-gray-400 px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-100"
+              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300"
             >
               Sign out
             </button>
           </form>
         </div>
 
+        {/* Welcome: shown until a conversation is opened or a result arrives */}
+        {showWelcome && (
+          <section className="mb-6 rounded-xl border border-violet-100 bg-violet-50/60 p-5">
+            <h2 className="text-base font-semibold text-slate-900">
+              Welcome to Support for Sakhi AI
+            </h2>
+            <p className="mt-2 text-sm leading-6 text-slate-600">
+              This assistant helps you submit customer support queries for{" "}
+              <a
+                href={SAKHI_CHAT_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-medium text-violet-700 underline decoration-violet-300 underline-offset-2 hover:text-violet-800"
+              >
+                Sakhi AI
+              </a>
+              . Describe the issue below: it is categorized, prioritized and
+              routed to the right support team, with a suggested response you
+              can review before replying.
+            </p>
+          </section>
+        )}
+
         {authProblem && (
-          <div className="mb-6 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
+          <div className="mb-6 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
             {authProblem === "expired" ? (
               <>
                 Your session has expired.{" "}
@@ -259,35 +300,35 @@ export default function TriageApp({
 
         {/* Conversation history */}
         {historyLoaded && (
-          <div className="mb-6 rounded-xl border p-4">
+          <div className="mb-6 rounded-xl border border-slate-200 p-4">
             <div className="mb-3 flex items-center justify-between gap-3">
-              <h2 className="font-semibold text-gray-800">
+              <h2 className="font-semibold text-slate-900">
                 Conversation History
               </h2>
               <button
                 onClick={startNewConversation}
-                className="rounded-lg bg-gray-800 px-3 py-1.5 text-sm font-semibold text-white hover:bg-gray-700"
+                className="rounded-lg border border-violet-200 bg-white px-3 py-1.5 text-sm font-medium text-violet-700 transition hover:bg-violet-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300"
               >
                 New Conversation
               </button>
             </div>
 
             {conversations.length === 0 ? (
-              <p className="text-sm text-gray-500">No conversations yet.</p>
+              <p className="text-sm text-slate-500">No conversations yet.</p>
             ) : (
               <ul className="max-h-48 space-y-2 overflow-y-auto">
                 {conversations.map((conversation) => (
                   <li key={conversation.id}>
                     <button
                       onClick={() => openConversation(conversation.id)}
-                      className={`w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-blue-50 ${
+                      className={`w-full rounded-lg px-3 py-2 text-left text-sm transition hover:bg-violet-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300 ${
                         activeConversation?.id === conversation.id
-                          ? "bg-blue-100 font-semibold text-blue-900"
-                          : "bg-gray-50 text-gray-700"
+                          ? "bg-violet-100 font-semibold text-violet-900"
+                          : "bg-slate-50 text-slate-700"
                       }`}
                     >
                       {conversation.title || `Conversation ${conversation.id}`}
-                      <span className="block text-xs font-normal text-gray-500">
+                      <span className="block text-xs font-normal text-slate-500">
                         Last activity:{" "}
                         {new Date(conversation.updated_at).toLocaleString()}
                       </span>
@@ -301,8 +342,8 @@ export default function TriageApp({
 
         {/* Active conversation */}
         {activeConversation && (
-          <div className="mb-6 rounded-xl border p-4">
-            <h2 className="mb-3 font-semibold text-gray-800">
+          <div className="mb-6 rounded-xl border border-slate-200 p-4">
+            <h2 className="mb-3 font-semibold text-slate-900">
               Current conversation:{" "}
               {activeConversation.title || `#${activeConversation.id}`}
             </h2>
@@ -313,8 +354,8 @@ export default function TriageApp({
                   key={msg.id}
                   className={`whitespace-pre-line rounded-xl p-3 text-sm ${
                     msg.role === "user"
-                      ? "ml-8 bg-blue-600 text-white"
-                      : "mr-8 bg-gray-100 text-gray-800"
+                      ? "ml-8 bg-violet-600 text-white"
+                      : "mr-8 bg-slate-100 text-slate-800"
                   }`}
                 >
                   <p className="mb-1 text-xs font-semibold opacity-80">
@@ -325,7 +366,7 @@ export default function TriageApp({
               ))}
             </div>
 
-            <p className="mt-3 text-xs text-gray-500">
+            <p className="mt-3 text-xs text-slate-500">
               Tickets in this conversation:{" "}
               {activeConversation.tickets
                 .map((t) => `#${t.id} ${t.category} (${t.priority})`)
@@ -334,35 +375,51 @@ export default function TriageApp({
           </div>
         )}
 
-        <textarea
-          value={message}
-          onChange={(e) => setMessage(e.target.value)}
-          placeholder={
-            activeConversation
-              ? "Continue this conversation..."
-              : "Describe the customer's support issue..."
-          }
-          rows={4}
-          maxLength={MAX_MESSAGE_CHARS}
-          className="mb-4 w-full rounded-xl border p-4 outline-none focus:ring-2 focus:ring-blue-500"
-        />
+        <div className="mb-4">
+          <div className="mb-2 flex items-baseline justify-between gap-3">
+            <label htmlFor="support-query" className="text-sm font-medium text-slate-700">
+              {activeConversation ? "Follow-up message" : "Support query"}
+            </label>
+            <span className="text-xs text-slate-400">
+              {message.length} / {MAX_MESSAGE_CHARS}
+            </span>
+          </div>
+
+          {/*
+            Explicit colours: dark text on a white field, grey placeholder.
+            The field must not inherit the page text colour.
+          */}
+          <textarea
+            id="support-query"
+            value={message}
+            onChange={(e) => setMessage(e.target.value)}
+            placeholder={
+              activeConversation
+                ? "Continue this conversation..."
+                : "Describe the customer's support issue..."
+            }
+            rows={4}
+            maxLength={MAX_MESSAGE_CHARS}
+            className="block w-full resize-y rounded-xl border border-slate-300 bg-white p-4 text-base leading-6 text-slate-900 caret-violet-600 shadow-sm outline-none transition placeholder:text-slate-400 focus:border-violet-500 focus:ring-4 focus:ring-violet-100 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
+          />
+        </div>
 
         <button
           onClick={sendMessage}
           disabled={loading || !message.trim() || authProblem !== null}
-          className="w-full rounded-xl bg-blue-600 px-6 py-3 font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-gray-400"
+          className="w-full rounded-xl bg-violet-600 px-6 py-3 font-semibold text-white shadow-sm transition hover:bg-violet-700 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-violet-200 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500 disabled:shadow-none"
         >
           {loading ? "Analyzing issue..." : "Analyze Support Issue"}
         </button>
 
         {loading && (
-          <p className="mt-6 text-center text-gray-500">
+          <p className="mt-6 text-center text-sm text-slate-500">
             Analyzing and routing the support request...
           </p>
         )}
 
         {error && (
-          <div className="mt-6 rounded-xl bg-red-50 p-4 text-red-700">
+          <div className="mt-6 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
             {error}
           </div>
         )}
@@ -370,21 +427,21 @@ export default function TriageApp({
         {result && (
           <section className="mt-8 space-y-5">
 
-            <h2 className="text-2xl font-bold text-gray-800">
+            <h2 className="text-xl font-semibold text-slate-900">
               Triage Results
             </h2>
 
             <div className="grid gap-4 sm:grid-cols-2">
 
-              <div className="rounded-xl bg-gray-50 p-4">
-                <p className="text-sm text-gray-500">Category</p>
-                <p className="mt-1 font-semibold text-gray-800">
+              <div className="rounded-xl bg-slate-50 p-4">
+                <p className="text-sm text-slate-500">Category</p>
+                <p className="mt-1 font-semibold text-slate-900">
                   {result.category}
                 </p>
               </div>
 
-              <div className="rounded-xl bg-gray-50 p-4">
-                <p className="text-sm text-gray-500">Priority</p>
+              <div className="rounded-xl bg-slate-50 p-4">
+                <p className="text-sm text-slate-500">Priority</p>
                 <span
                   className={`mt-2 inline-block rounded-full px-3 py-1 text-sm font-semibold ${priorityStyle[result.priority]}`}
                 >
@@ -392,27 +449,27 @@ export default function TriageApp({
                 </span>
               </div>
 
-              <div className="rounded-xl bg-gray-50 p-4 sm:col-span-2">
-                <p className="text-sm text-gray-500">Assigned Support Team</p>
-                <p className="mt-1 font-semibold text-gray-800">
+              <div className="rounded-xl bg-slate-50 p-4 sm:col-span-2">
+                <p className="text-sm text-slate-500">Assigned Support Team</p>
+                <p className="mt-1 font-semibold text-slate-900">
                   {result.assigned_team}
                 </p>
               </div>
 
             </div>
 
-            <div className="rounded-xl border p-4">
-              <h3 className="mb-2 font-semibold text-gray-800">
+            <div className="rounded-xl border border-slate-200 p-4">
+              <h3 className="mb-2 font-semibold text-slate-900">
                 Issue Summary
               </h3>
-              <p className="text-gray-700">{result.summary}</p>
+              <p className="text-slate-700">{result.summary}</p>
             </div>
 
-            <div className="rounded-xl border p-4">
-              <h3 className="mb-2 font-semibold text-gray-800">
+            <div className="rounded-xl border border-slate-200 p-4">
+              <h3 className="mb-2 font-semibold text-slate-900">
                 Suggested Response
               </h3>
-              <div className="prose prose-sm max-w-none text-gray-700">
+              <div className="prose prose-sm max-w-none text-slate-700">
                 <ReactMarkdown>
                   {result.suggested_response}
                 </ReactMarkdown>
@@ -420,8 +477,8 @@ export default function TriageApp({
             </div>
 
             {/* Policy sources (RAG) */}
-            <div className="rounded-xl border p-4">
-              <h3 className="mb-2 font-semibold text-gray-800">
+            <div className="rounded-xl border border-slate-200 p-4">
+              <h3 className="mb-2 font-semibold text-slate-900">
                 Policy Sources Used
               </h3>
 
@@ -430,10 +487,10 @@ export default function TriageApp({
                   {result.sources.map((source) => (
                     <li
                       key={source.filename}
-                      className="flex flex-wrap items-center gap-2 text-sm text-gray-700"
+                      className="flex flex-wrap items-center gap-2 text-sm text-slate-700"
                     >
                       <span className="font-semibold">{source.title}</span>
-                      <span className="text-gray-500">({source.filename})</span>
+                      <span className="text-slate-500">({source.filename})</span>
                       <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-800">
                         {source.label}
                       </span>
@@ -441,36 +498,36 @@ export default function TriageApp({
                   ))}
                 </ul>
               ) : (
-                <p className="text-sm text-gray-500">
+                <p className="text-sm text-slate-500">
                   {result.policy_status === "unavailable"
                     ? "The policy lookup was unavailable, so no policy information was used."
                     : "No matching sample policy was found for this issue."}
                 </p>
               )}
 
-              <p className="mt-2 text-xs text-gray-500">
+              <p className="mt-2 text-xs text-slate-500">
                 These are fictional sample policies written for this
                 internship project, not real company policies.
               </p>
             </div>
 
-            <div className="rounded-xl bg-gray-50 p-4">
-              <h3 className="mb-2 font-semibold text-gray-800">
+            <div className="rounded-xl bg-slate-50 p-4">
+              <h3 className="mb-2 font-semibold text-slate-900">
                 Agent Execution Details
               </h3>
 
-              <p className="text-sm text-gray-600">
+              <p className="text-sm text-slate-600">
                 Routing Method: {result.routing_method}
               </p>
 
-              <p className="mt-1 text-sm text-gray-600">
+              <p className="mt-1 text-sm text-slate-600">
                 Tools Used: {result.tools_used.length
                   ? result.tools_used.join(", ")
                   : "Python fallback (no agent tools recorded)"}
               </p>
 
               {result.ticket_id && (
-                <p className="mt-1 text-sm text-gray-600">
+                <p className="mt-1 text-sm text-slate-600">
                   Ticket #{result.ticket_id} saved in conversation #
                   {result.conversation_id}
                 </p>

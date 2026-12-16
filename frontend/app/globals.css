@@ -1,8 +1,16 @@
 @import "tailwindcss";
 
+/*
+ * The interface is designed for a light background (white cards on a
+ * light page), so it always uses light colours. Previously the text
+ * colour switched to near-white when the computer used dark mode, which
+ * made typed text in the query box almost invisible on its white
+ * background.
+ */
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --background: #f8fafc;
+  --foreground: #0f172a;
+  color-scheme: light;
 }
 
 @theme inline {
@@ -12,15 +20,8 @@
   --font-mono: var(--font-geist-mono);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
-}
-
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-geist-sans), Arial, Helvetica, sans-serif;
 }
