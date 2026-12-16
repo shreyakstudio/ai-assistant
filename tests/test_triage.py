@@ -225,6 +225,15 @@ class ValidationRuleTests(unittest.TestCase):
             "Please contact support for help.",
                         "Our payment support team can investigate and resolve the duplicate charge.",
             "They will guide you through the next steps to correct the billing.",
+            # Refund guarantees and eligibility claims
+            "You are eligible for a full refund.",
+            "You're entitled to a refund for this charge.",
+            "You qualify for a refund.",
+            "You will receive a full refund.",
+            "You'll get your money back.",
+            "You will be refunded in full.",
+            "Your refund is guaranteed.",
+            "We guarantee a refund if the charge was a mistake.",
         ]
         for response in unsafe:
             self.assertTrue(ai_service.contains_unsupported_claim(response),
@@ -235,6 +244,11 @@ class ValidationRuleTests(unittest.TestCase):
             "I'm sorry about this. Please keep your transaction ID ready.",
             "You can update your email from the account settings page.",
             "If the charge looks unfamiliar, you may also contact your bank.",
+            # Describing a refund request or policy is not a promise
+            "I understand you would like a refund for this charge.",
+            "Our support team will review your refund request.",
+            "Under the refund policy, confirmed duplicate charges are "
+            "eligible for review at any time.",
         ]
         for response in safe:
             self.assertFalse(ai_service.contains_unsupported_claim(response),
@@ -322,6 +336,21 @@ class InternalTeamNameTests(MockedAITestCase):
         self.assertEqual(data["suggested_response"], reply)
         self.assertEqual(data["assigned_team"], "Payments Support")
 
+    def test_refund_guarantee_is_replaced_but_triage_is_kept(self):
+        self.set_ai_replies(
+            classification("Refund & Cancellation", "Medium",
+                           "Customer asks for a refund.",
+                           "I'm sorry. You are eligible for a full refund."),
+            both_tools("Refund & Cancellation"),
+            final_answer("Refunds Support", "Medium"),
+        )
+        data = self.triage("I want a refund for my subscription.").json()
+
+        self.assertEqual(data["suggested_response"],
+                         ai_service.get_safe_response("Refund & Cancellation"))
+        self.assertEqual(data["category"], "Refund & Cancellation")
+        self.assertEqual(data["assigned_team"], "Refunds Support")
+
     def test_reply_instructions_forbid_team_names(self):
         self.set_ai_replies(
             classification("Payment Issues", "High"),
@@ -336,6 +365,8 @@ class InternalTeamNameTests(MockedAITestCase):
         self.assertIn("Our support team will review your issue", system_prompt)
         self.assertNotIn("Suggest what the appropriate support team",
                          system_prompt)
+        self.assertIn("Never say or imply that a refund is guaranteed",
+                      system_prompt)
 
 
 # ---------------------------------------------------------------

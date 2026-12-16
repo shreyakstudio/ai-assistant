@@ -101,7 +101,10 @@ export default function ResponseCard({ data }: { data: ResponseCardData }) {
           <SakhiAvatar />
           <div className="min-w-0 flex-1">
             <h3 className="text-sm font-semibold text-ink">Suggested response to customer</h3>
-            <p className="text-xs text-stone">Ready to send. Review it before replying.</p>
+            <p className="text-xs text-stone">
+              AI-generated draft for staff review. Use this response when contacting the customer outside the
+              application.
+            </p>
           </div>
           <CopyButton text={data.suggestedResponse} />
         </header>

@@ -1,11 +1,18 @@
 "use client";
 
-// The customer types a complaint and submits it. The answer shows only
-// the reply and the ticket reference (see lib/customer-complaint.ts).
+// The customer types a complaint and submits it. The answer shows a fixed
+// acknowledgement and the ticket reference only (see
+// lib/customer-complaint.ts); the AI's suggested response is for staff.
 
 import { useState, type FormEvent } from "react";
 
-import { customerErrorMessage, toCustomerReply, type CustomerReply } from "@/lib/customer-complaint";
+import {
+  CONFIRMATION_HEADING,
+  CONFIRMATION_MESSAGE,
+  customerErrorMessage,
+  toCustomerReply,
+  type CustomerReply,
+} from "@/lib/customer-complaint";
 
 import { buttonPrimary, focusRing } from "../components/ui";
 
@@ -83,13 +90,11 @@ export default function ComplaintForm() {
 
       {reply && (
         <section aria-live="polite" className="mt-8 rounded-3xl border border-sand/80 bg-white p-6 shadow-soft">
-          <h2 className="text-sm font-semibold text-ink">Thank you. We have received your complaint.</h2>
-          {reply.ticket_id !== null && (
-            <p className="mt-1 text-sm text-ink-soft">
-              Ticket reference: <span className="font-semibold text-ink">#{reply.ticket_id}</span>
-            </p>
-          )}
-          <p className="mt-4 whitespace-pre-line text-[15px] leading-7 text-ink">{reply.suggested_response}</p>
+          <h2 className="text-base font-semibold text-ink">{CONFIRMATION_HEADING}</h2>
+          <p className="mt-1 text-sm text-ink-soft">
+            Ticket reference: <span className="font-semibold text-ink">#{reply.ticket_id}</span>
+          </p>
+          <p className="mt-4 text-[15px] leading-7 text-ink">{CONFIRMATION_MESSAGE}</p>
         </section>
       )}
     </div>

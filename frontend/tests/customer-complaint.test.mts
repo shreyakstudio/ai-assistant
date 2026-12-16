@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  CONFIRMATION_HEADING,
+  CONFIRMATION_MESSAGE,
   complaintBody,
   customerErrorMessage,
   forCustomer,
@@ -50,22 +52,45 @@ test("a request without complaint text is not forwarded", () => {
   }
 });
 
-test("the customer only receives the reply and the ticket reference", async () => {
+test("the customer only receives the ticket reference", async () => {
   const response = await forCustomer(json(BACKEND_ANSWER));
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("cache-control"), "no-store");
-  assert.deepEqual(await response.json(), {
-    suggested_response: "I'm sorry you were charged twice.",
-    ticket_id: 12,
-  });
+  assert.deepEqual(await response.json(), { ticket_id: 12 });
 });
 
-test("no internal triage detail is in the customer answer", async () => {
+test("the staff-only suggested response and internal triage are not sent", async () => {
   const text = await (await forCustomer(json(BACKEND_ANSWER))).text();
-  for (const hidden of ["Payments Support", "High", "Payment Issues", "ai_agent", "payment_policy", "conversation_id"]) {
+  for (const hidden of [
+    "suggested_response",
+    "I'm sorry you were charged twice.",
+    "Payments Support",
+    "High",
+    "Payment Issues",
+    "Customer was charged twice.",
+    "ai_agent",
+    "payment_policy",
+    "conversation_id",
+  ]) {
     assert.ok(!text.includes(hidden), `${hidden} leaked`);
   }
-  assert.deepEqual(Object.keys(JSON.parse(text)).sort(), ["suggested_response", "ticket_id"]);
+  assert.deepEqual(Object.keys(JSON.parse(text)), ["ticket_id"]);
+});
+
+test("an answer without a ticket reference is not shown as recorded", async () => {
+  const response = await forCustomer(json({ ...BACKEND_ANSWER, ticket_id: null }));
+  assert.equal(response.status, 502);
+});
+
+test("the customer confirmation wording", () => {
+  assert.equal(CONFIRMATION_HEADING, "Thank you. We have received your complaint.");
+  assert.equal(
+    CONFIRMATION_MESSAGE,
+    "Your complaint has been recorded successfully. Our support team will review your issue " +
+      "and contact you regarding the next steps. Please keep your ticket reference for future communication."
+  );
+  // It does not claim that anyone has already reviewed or replied
+  assert.doesNotMatch(CONFIRMATION_MESSAGE, /has (been )?(reviewed|replied|resolved)|refund/i);
 });
 
 test("backend errors become short generic messages, keeping status and Retry-After", async () => {
@@ -81,11 +106,10 @@ test("an unreadable successful answer becomes a generic 502", async () => {
   assert.deepEqual(await response.json(), { detail: customerErrorMessage(502) });
 });
 
-test("toCustomerReply keeps only allowed fields", () => {
-  assert.deepEqual(toCustomerReply(BACKEND_ANSWER), {
-    suggested_response: "I'm sorry you were charged twice.",
-    ticket_id: 12,
-  });
-  assert.equal(toCustomerReply({ ticket_id: 1 }), null);
-  assert.deepEqual(toCustomerReply({ suggested_response: "Hi" }), { suggested_response: "Hi", ticket_id: null });
+test("toCustomerReply keeps only the ticket reference", () => {
+  assert.deepEqual(toCustomerReply(BACKEND_ANSWER), { ticket_id: 12 });
+  assert.equal(toCustomerReply({ suggested_response: "Hi" }), null);
+  assert.equal(toCustomerReply({ ticket_id: "12" }), null);
+  assert.equal(toCustomerReply({ ticket_id: 1.5 }), null);
+  assert.equal(toCustomerReply(null), null);
 });

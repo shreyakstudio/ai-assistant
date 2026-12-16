@@ -290,6 +290,17 @@ def contains_unsupported_claim(response: str, policy_context: str = "") -> bool:
         r"\b(refund|payment)\s+will be\s+"
         r"(issued|processed|approved)",
 
+        # Refund guarantees and eligibility claims: the policy describes
+        # conditions, but only the support team can decide a refund
+        r"\bguarantee[sd]?\b.{0,40}\brefund",
+        r"\brefund\b.{0,40}\bguaranteed\b",
+        r"\byou(?:'re| are| will be| would be| are definitely)\s+"
+        r"(?:eligible|entitled)\s+(?:for|to)\b.{0,30}\brefund",
+        r"\byou\s+(?:qualify|will qualify)\s+for\b.{0,30}\brefund",
+        r"\byou(?:'ll| will)\s+(?:receive|get)\s+(?:a\s+|your\s+)?"
+        r"(?:full\s+|partial\s+)?(?:refund|money back)",
+        r"\byou(?:'ll| will)\s+be\s+refunded",
+
         # Timelines are checked separately in has_unsupported_timeline()
 
         # Invented email addresses
@@ -761,6 +772,10 @@ def get_triage_result(message: str, history: list | None = None,
         - Never claim that an issue has already been flagged,
           investigated, escalated, approved, or resolved.
         - Never promise a refund.
+        - Never say or imply that a refund is guaranteed, or that
+          the customer is eligible for, entitled to or will receive
+          a refund. You may describe the conditions stated in the
+          POLICY CONTEXT; the support team decides eligibility.
         - Do not state a processing timeline unless that exact
           timeline appears in the POLICY CONTEXT below.
         - Never claim that a support team has already taken action.

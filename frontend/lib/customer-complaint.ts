@@ -2,16 +2,17 @@
 // backend POST /triage as the staff dashboard. These helpers make sure that:
 // - only the complaint text is forwarded (always a new ticket; a customer
 //   cannot continue or read any staff conversation), and
-// - only what a customer may see comes back: the reply and the ticket
-//   reference. Category, priority, assigned team, summary, policy sources
-//   and other internal triage details never reach the customer's browser.
+// - only the ticket reference comes back. The AI-generated suggested
+//   response is a draft for staff (who contact the customer outside the
+//   application), so it is not sent to the customer's browser, and nor
+//   are category, priority, assigned team, summary, policy sources or
+//   any other internal triage details.
 
-/** The only fields of a triage answer that the customer screen receives. */
-export const CUSTOMER_FIELDS = ["suggested_response", "ticket_id"] as const;
+/** The only field of a triage answer that the customer screen receives. */
+export const CUSTOMER_FIELDS = ["ticket_id"] as const;
 
 export type CustomerReply = {
-  suggested_response: string;
-  ticket_id: number | null;
+  ticket_id: number;
 };
 
 /**
@@ -26,16 +27,20 @@ export function complaintBody(data: unknown): string | null {
   return JSON.stringify({ message });
 }
 
-/** Only the customer-visible fields of a triage answer (an allowlist). */
+/** Only the customer-visible field of a triage answer (an allowlist). */
 export function toCustomerReply(data: unknown): CustomerReply | null {
   if (data === null || typeof data !== "object" || Array.isArray(data)) return null;
-  const record = data as Record<string, unknown>;
-  if (typeof record.suggested_response !== "string") return null;
-  return {
-    suggested_response: record.suggested_response,
-    ticket_id: typeof record.ticket_id === "number" ? record.ticket_id : null,
-  };
+  const ticketId = (data as Record<string, unknown>).ticket_id;
+  if (typeof ticketId !== "number" || !Number.isInteger(ticketId)) return null;
+  return { ticket_id: ticketId };
 }
+
+/** The fixed acknowledgement shown after a complaint is recorded. */
+export const CONFIRMATION_HEADING = "Thank you. We have received your complaint.";
+export const CONFIRMATION_MESSAGE =
+  "Your complaint has been recorded successfully. Our support team will " +
+  "review your issue and contact you regarding the next steps. Please keep " +
+  "your ticket reference for future communication.";
 
 const CUSTOMER_ERRORS: Record<number, string> = {
   401: "Please sign in again.",
