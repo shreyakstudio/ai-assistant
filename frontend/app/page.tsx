@@ -1,137 +1,49 @@
-"use client";
+// The main page. Rendered on the server so the session and the
+// STAFF_EMAILS allowlist are checked before any app code is sent.
 
-import { useState } from "react";
-import ReactMarkdown from "react-markdown";
+import { redirect } from "next/navigation";
 
-type Message = {
-  role: "user" | "assistant";
-  content: string;
-};
+import { auth, signOut } from "@/auth";
+import { isStaffEmail, normalizeEmail } from "@/lib/staff";
 
-export default function Home() {
-  const [message, setMessage] = useState("");
-const [messages, setMessages] = useState<Message[]>([]);
-const [loading, setLoading] = useState(false);
-  const sendMessage = async () => {
-  if (!message.trim() || loading) return;
+import { Wordmark, buttonPrimary } from "./components/ui";
+import TriageApp from "./triage-app";
 
-  setLoading(true);
-
-    const userMessage = message;
-
-    setMessages((prev) => [
-      ...prev,
-      { role: "user", content: userMessage },
-    ]);
-
-    setMessage("");
-
-    try {
-      const res = await fetch("http://127.0.0.1:8000/chat", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          message: userMessage,
-        }),
-      });
-
-      const data = await res.json();
-
-if (!res.ok) {
-  throw new Error(data.detail || "Something went wrong.");
+async function signOutAction() {
+  "use server";
+  await signOut({ redirectTo: "/" });
 }
 
-setMessages((prev) => [
-  ...prev,
-  { role: "assistant", content: data.response },
-]);
-        } catch (error) {
-      setMessages((prev) => [
-        ...prev,
-        {
-          role: "assistant",
-          content: "Unable to connect to the AI service.",
-        },
-      ]);
-    } finally {
-      setLoading(false);
-    }
-  };
+export default async function Home() {
+  const session = await auth();
+  const email = normalizeEmail(session?.user?.email);
 
-  return (
-    <main className="min-h-screen bg-gray-100 flex items-center justify-center p-6">
-      <div className="w-full max-w-2xl bg-white rounded-2xl shadow-lg p-6">
+  if (!email) {
+    redirect("/api/auth/signin?callbackUrl=%2F");
+  }
 
-        <h1 className="text-3xl font-bold text-gray-800 mb-2">
-          AI Assistant
-        </h1>
-
-        <p className="text-gray-500 mb-6">
-          Ask me anything.
-        </p>
-
-        <div className="min-h-64 max-h-[500px] overflow-y-auto border rounded-xl p-4 mb-4 bg-gray-50 space-y-4">
-          {messages.length === 0 ? (
-            <p className="text-gray-400">
-              Your conversation will appear here...
-            </p>
-          ) : (
-            messages.map((msg, index) => (
-              <div
-                key={index}
-                className={`p-3 rounded-xl ${
-                  msg.role === "user"
-                    ? "bg-blue-600 text-white ml-12"
-                    : "bg-gray-200 text-gray-800 mr-12"
-                }`}
-              >
-                <p className="text-sm font-semibold mb-1">
-                  {msg.role === "user" ? "You" : "AI Assistant"}
-                </p>
-
-               <ReactMarkdown>
-  {msg.content}
-</ReactMarkdown>
-              </div>
-            ))
-          )}
-          {loading && (
-            <div className="bg-gray-200 text-gray-800 mr-12 p-3 rounded-xl">
-              <p className="text-sm font-semibold mb-1">
-                AI Assistant
-              </p>
-              <p>Thinking...</p>
-            </div>
-          )}
-
+  // Someone removed from STAFF_EMAILS after signing in
+  if (!isStaffEmail(email)) {
+    return (
+      <main className="flex min-h-dvh items-center justify-center bg-ivory px-5 py-12">
+        <div className="w-full max-w-md rounded-3xl border border-sand/80 bg-white p-8 shadow-soft sm:p-10">
+          <Wordmark />
+          <p className="mt-8 text-xs font-medium uppercase tracking-[0.1em] text-stone">
+            Support for Sakhi AI
+          </p>
+          <h1 className="mt-2 font-serif text-[1.7rem] leading-tight text-ink">Not authorized</h1>
+          <p className="mt-3 text-[15px] leading-7 text-ink-soft">
+            This account is not approved to use the support triage tool.
+          </p>
+          <form action={signOutAction} className="mt-8">
+            <button type="submit" className={`${buttonPrimary} px-5 py-2.5 text-sm`}>
+              Sign out
+            </button>
+          </form>
         </div>
+      </main>
+    );
+  }
 
-        <div className="flex gap-3">
-          <input
-            type="text"
-            value={message}
-            onChange={(e) => setMessage(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                sendMessage();
-              }
-            }}
-            placeholder="Type your message..."
-            className="flex-1 border rounded-xl px-4 py-3 outline-none focus:ring-2 focus:ring-blue-500"
-          />
-
-         <button
-  onClick={sendMessage}
-  disabled={loading}
-  className="bg-blue-600 text-white px-6 py-3 rounded-xl hover:bg-blue-700 disabled:bg-gray-400 disabled:cursor-not-allowed"
->
-  {loading ? "Thinking..." : "Send"}
-</button> 
-        </div>
-
-      </div>
-    </main>
-  );
+  return <TriageApp email={email} signOutAction={signOutAction} />;
 }

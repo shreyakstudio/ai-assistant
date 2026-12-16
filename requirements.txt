@@ -1,7 +1,7 @@
 annotated-doc==0.0.5
 annotated-types==0.8.0
 anyio==4.15.1
-certifi==2026.7.22
+certifi==2026.10.18
 cffi==2.1.1
 charset-normalizer==3.5.1
 click==8.5.0
@@ -16,7 +16,7 @@ httpx2==2.13.0
 idna==3.19
 jiter==0.17.0
 openai==3.14.1
-pyasn1==0.6.4
+pyasn1==0.6.5
 pyasn1_modules==0.4.2
 pycparser==3.0
 pydantic==2.13.5
@@ -32,4 +32,9 @@ typing_extensions==4.16.0
 urllib3==2.8.0
 uvicorn==0.53.0
 websockets==16.1.1
-groq
+groq==1.7.0
+SQLAlchemy==2.1.10
+psycopg[binary]==3.3.9
+pgvector==0.5.1
+fastembed==0.9.1
+PyJWT==2.15.1
