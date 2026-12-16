@@ -246,6 +246,98 @@ class ValidationRuleTests(unittest.TestCase):
             self.assertFalse(ai_service.contains_unsupported_claim(fallback))
 
 
+class InternalTeamNameTests(MockedAITestCase):
+    """Customer-facing replies never name an internal support team;
+    the assigned team is still returned for the staff dashboard."""
+
+    TEAM_NAMES = ["Payments Support", "Account Support",
+                  "Technical Support", "Refunds Support"]
+
+    def test_every_internal_team_name_is_detected(self):
+        self.assertEqual(sorted(self.TEAM_NAMES),
+                         sorted(set(ai_service.TEAM_MAPPING.values())))
+        for team in self.TEAM_NAMES:
+            for text in [f"The {team} team can help.",
+                         f"Our {team.lower()} team will review this.",
+                         f"Please wait for {team.upper()}."]:
+                self.assertTrue(ai_service.mentions_internal_team(text), text)
+
+    def test_neutral_wording_is_allowed(self):
+        for text in [
+            "Our support team will review your issue and assist you "
+            "with the next steps.",
+            "Please keep your payment confirmation available.",
+            "I'm sorry you're having trouble with your account.",
+        ]:
+            self.assertFalse(ai_service.mentions_internal_team(text), text)
+
+    def test_fallback_responses_name_no_team(self):
+        for category in [*ai_service.CATEGORIES, "Unknown category"]:
+            fallback = ai_service.get_safe_response(category)
+            self.assertFalse(ai_service.mentions_internal_team(fallback),
+                             fallback)
+            self.assertIn("Our support team will review your issue and "
+                          "assist you with the next steps.", fallback)
+
+    def test_reply_naming_a_team_is_replaced_but_triage_is_kept(self):
+        cases = [
+            ("Payment Issues", "High", "Payments Support",
+             "I'm sorry. The Payments Support team can review the charge."),
+            ("Account & Login Issues", "High", "Account Support",
+             "Our Account Support team can help you get back in."),
+            ("Technical Issues", "Medium", "Technical Support",
+             "Technical Support can look at the crash details."),
+            ("Refund & Cancellation", "Medium", "Refunds Support",
+             "The Refunds Support team can explain the process."),
+        ]
+        for category, priority, team, reply in cases:
+            with self.subTest(team=team):
+                self.set_ai_replies(
+                    classification(category, priority, "Summary.", reply),
+                    both_tools(category),
+                    final_answer(team, priority),
+                )
+                data = self.triage("I need help with my issue please.").json()
+
+                self.assertEqual(data["suggested_response"],
+                                 ai_service.get_safe_response(category))
+                for name in self.TEAM_NAMES:
+                    self.assertNotIn(name, data["suggested_response"])
+
+                # Internal triage for the staff dashboard is unchanged
+                self.assertEqual(data["category"], category)
+                self.assertEqual(data["assigned_team"], team)
+                self.assertEqual(data["routing_method"], "ai_agent")
+
+    def test_neutral_ai_reply_is_kept(self):
+        reply = ("I'm sorry about the duplicate charge. Our support team "
+                 "will review your issue and assist you with the next steps.")
+        self.set_ai_replies(
+            classification("Payment Issues", "High", "Charged twice.", reply),
+            both_tools("Payment Issues"),
+            final_answer("Payments Support", "High"),
+        )
+        data = self.triage("I was charged twice for one order.").json()
+
+        self.assertEqual(data["suggested_response"], reply)
+        self.assertEqual(data["assigned_team"], "Payments Support")
+
+    def test_reply_instructions_forbid_team_names(self):
+        self.set_ai_replies(
+            classification("Payment Issues", "High"),
+            both_tools("Payment Issues"),
+            final_answer("Payments Support", "High"),
+        )
+        self.triage("I was charged twice for one order.")
+
+        first_call = self.mock_groq.chat.completions.create.call_args_list[0]
+        system_prompt = first_call.kwargs["messages"][0]["content"]
+        self.assertIn("Never name an internal support team", system_prompt)
+        self.assertIn("Our support team will review your issue", system_prompt)
+        self.assertNotIn("Suggest what the appropriate support team",
+                         system_prompt)
+
+
 # ---------------------------------------------------------------
 # The 10 required support scenarios (through the /triage API)
 # ---------------------------------------------------------------

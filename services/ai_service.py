@@ -16,7 +16,11 @@ from groq import (
 )
 
 from schemas import RoutingDecision, TriageResult
-from tools.support_tools import get_priority_guidance, get_support_team
+from tools.support_tools import (
+    TEAM_MAPPING,
+    get_priority_guidance,
+    get_support_team,
+)
 
 
 load_dotenv()
@@ -160,42 +164,54 @@ def get_safe_response(category: str) -> str:
     when the AI generates unsupported claims.
     """
 
+    # Customer-facing: no internal team names (see mentions_internal_team)
+    next_steps = ("Our support team will review your issue and assist "
+                  "you with the next steps.")
+
     responses = {
         "Payment Issues": (
             "I'm sorry to hear about the payment issue. "
             "Please keep your transaction details and payment "
-            "confirmation available. The Payments Support team "
-            "can review the charge and help determine "
-            "the appropriate next steps."
+            "confirmation available. " + next_steps
         ),
 
         "Account & Login Issues": (
             "I'm sorry you're having trouble accessing your account. "
-            "Please note any error messages you receive. The Account "
-            "Support team can review the account access issue and "
-            "suggest the appropriate recovery steps."
+            "Please note any error messages you receive. " + next_steps
         ),
 
         "Technical Issues": (
             "I'm sorry you're experiencing this technical issue. "
             "Please note any error messages, your device, and the "
-            "app version. The Technical Support team can review "
-            "these details and help identify possible next steps."
+            "app version. " + next_steps
         ),
 
         "Refund & Cancellation": (
-            "Thank you for sharing your request. Please keep your "
-            "subscription details available. The Refunds Support "
-            "team can review your refund or cancellation request and explain "
-            "the applicable process and next steps."
+            "Thank you for sharing your refund or cancellation request. "
+            "Please keep your subscription details available. "
+            + next_steps
         )
     }
 
     return responses.get(
         category,
-        "Thank you for contacting support. Your concern can "
-        "be reviewed to determine the appropriate next steps."
+        "Thank you for contacting support. " + next_steps
     )
+
+
+# Internal support team names (the staff dashboard shows the assigned
+# team; customer-facing replies must not name it)
+INTERNAL_TEAM_PATTERN = re.compile(
+    r"\b(?:" + "|".join(
+        re.escape(team) for team in sorted(set(TEAM_MAPPING.values()))
+    ) + r")\b",
+    re.IGNORECASE
+)
+
+
+def mentions_internal_team(response: str) -> bool:
+    """True if a customer-facing reply names an internal support team."""
+    return INTERNAL_TEAM_PATTERN.search(response) is not None
 
 
 # Any time period such as "5-7 business days", "5 to 7 business days",
@@ -749,7 +765,11 @@ def get_triage_result(message: str, history: list | None = None,
           timeline appears in the POLICY CONTEXT below.
         - Never claim that a support team has already taken action.
         - Never invent transaction status or outcomes.
-        - Suggest what the appropriate support team can do next.
+        - Never name an internal support team (such as Payments
+          Support, Account Support, Technical Support or Refunds
+          Support). Refer only to "our support team", for example:
+          "Our support team will review your issue and assist you
+          with the next steps."
         - Do not claim that the application has actually
           forwarded or escalated a ticket.
 
@@ -814,10 +834,12 @@ def get_triage_result(message: str, history: list | None = None,
             result.priority
         )
 
-        # Step 4: Validate the suggested response
+        # Step 4: Validate the suggested response (customer-facing:
+        # no unsupported claims and no internal team names)
 
-        if contains_unsupported_claim(result.suggested_response,
-                                      policy_context):
+        if (contains_unsupported_claim(result.suggested_response,
+                                       policy_context)
+                or mentions_internal_team(result.suggested_response)):
             result.suggested_response = get_safe_response(
                 result.category
             )
