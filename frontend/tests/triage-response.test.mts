@@ -16,7 +16,7 @@ const BACKEND_ANSWER = {
   assigned_team: "Payments Support",
   routing_method: "ai_agent",
   tools_used: ["get_support_team", "get_priority_guidance"],
-  sources: [{ title: "Payment Policy", filename: "payment_policy.md", label: "Fictional sample policy" }],
+  sources: [{ title: "Payment Policy", filename: "payment_policy.md", label: "Policy reference" }],
   policy_status: "found",
   ticket_id: 12,
   conversation_id: 3,

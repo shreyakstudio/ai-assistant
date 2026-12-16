@@ -304,7 +304,7 @@ def run_triage(request: TriageRequest, email: str, db: Session) -> dict:
         except SQLAlchemyError:
             raise DATABASE_ERROR
 
-    # RAG: find the fictional sample policy text related to the message.
+    # RAG: find relevant support knowledge-base content.
     # If retrieval is unavailable, the AI is told it has no policy text.
     policy_chunks, policy_status = rag_service.find_policy_context(
         db, request.message

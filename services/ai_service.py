@@ -639,7 +639,7 @@ def build_policy_prompt(policy_chunks: list) -> str:
     )
 
     return f"""
-        POLICY CONTEXT (FICTIONAL SAMPLE POLICIES retrieved for
+        POLICY CONTEXT (SUPPORT KNOWLEDGE BASE retrieved for
         this message):
 
 {sections}

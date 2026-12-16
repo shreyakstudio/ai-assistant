@@ -4,7 +4,7 @@
 // 1. the suggested response to the customer (easy to read and copy),
 // 2. internal triage, clearly marked as support-team-only,
 // 3. the issue summary,
-// 4. policy references with the fictional-policy disclaimer.
+// 4. relevant support knowledge-base references.
 // Internal processing (routing method, agent tools, retrieved policy
 // text) is never part of it.
 
@@ -175,13 +175,9 @@ export default function ResponseCard({ data }: { data: ResponseCardData }) {
               <p className="mt-1 text-sm text-stone">
                 {data.policyStatus === "unavailable"
                   ? "The policy lookup was unavailable, so no policy information was used."
-                  : "No matching sample policy was found for this issue."}
+                  : "No matching policy reference was found for this issue."}
               </p>
             )}
-            <p className="mt-3 text-xs text-stone">
-              These are fictional sample policies written for this internship project, not real
-              company policies.
-            </p>
           </div>
         )}
       </section>

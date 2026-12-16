@@ -1,6 +1,6 @@
 # Intelligent Support Triage Agent
 
-An internship project (West Coast Technologies LLP) that reads a customer
+An intelligent customer support triage application that reads a customer
 support message and uses AI, Python rules, a PostgreSQL database and
 retrieval-augmented generation (RAG) to decide:
 
@@ -13,20 +13,14 @@ retrieval-augmented generation (RAG) to decide:
 Each new support request is saved as a ticket inside a new conversation.
 Follow-up messages continue that conversation and its ticket: they are
 answered with the earlier conversation as memory and saved as new messages,
-while the ticket keeps its ID, category, priority and assigned team. Answers
-about policies are grounded in sample policy documents.
+while the ticket keeps its ID, category, priority and assigned team. Answers about policies are grounded in the support knowledge base.
 
-> **Important limitations of this prototype**
+> **Important limitations**
 >
-> - **The policy documents are fictional.** The four documents in
->   `knowledge_base/` are fictional sample policies written only to
->   demonstrate RAG. They are not policies of West Coast Technologies LLP
->   or of any real company.
 > - **Staff-only access.** Staff sign in with Google; only verified Google
 >   accounts on the `STAFF_EMAILS` allowlist can use the app or the API.
->   Each staff member sees only their own conversations. This is a
->   prototype: there are no roles, no audit log and no production
->   deployment yet (see [Authentication](#authentication)).
+>   Each staff member sees only their own conversations. Access currently has no role-based permissions or audit log
+>   (see [Authentication](#authentication)).
 > - **No real actions are performed.** The system never processes payments,
 >   refunds, cancellations or account changes, and its replies must not
 >   claim that it did.
@@ -63,7 +57,7 @@ ai-assistant/
 ├── init_db.py                   # Create the tables (--target dev|test)
 ├── seed_db.py                   # Add categories and teams (--target dev|test)
 ├── ingest_documents.py          # Embed and store the policies (--target dev|test)
-├── knowledge_base/              # FICTIONAL sample policy documents (Markdown)
+├── knowledge_base/              # Support knowledge-base documents (Markdown)
 ├── services/
 │   ├── ai_service.py            # Groq calls, agent loop, validation rules
 │   ├── conversation_service.py  # Users, conversations, messages, tickets, memory
@@ -136,7 +130,7 @@ the request to FastAPI as the signed-in staff member:
 The FastAPI address (`BACKEND_URL`) and `BACKEND_JWT_SECRET` are server-side
 settings only; they are never sent to the browser. CORS has been removed
 from `main.py` because the browser no longer calls FastAPI. The `/chat`
-endpoint from Month 1 still exists (now protected) but is not used by the
+endpoint still exists (now protected) but is not used by the
 page and has no forwarding route.
 
 ### Frontend features
@@ -151,10 +145,8 @@ page and has no forwarding route.
 - **New Conversation**: clears the active conversation, so the next message
   starts with no memory.
 - **Policy sources**: shows the document titles that were retrieved for the
-  answer, each marked "Fictional sample policy", or a note when no policy
-  matched or the lookup was unavailable.
-- The Month 2 result display (category, priority, team, summary, suggested
-  response, routing method, tools used) is unchanged.
+  answer, with a note when no policy matched or the lookup was unavailable.
+- The triage result includes category, priority, team, summary and suggested response.
 
 ---
 
@@ -300,10 +292,9 @@ calls `get_support_team()` directly (`"routing_method": "python_fallback"`).
 
 ## RAG (retrieval-augmented generation)
 
-### Sample policy documents (fictional)
+### Support knowledge-base documents
 
-`knowledge_base/` contains four Markdown documents, each starting with a
-"FICTIONAL SAMPLE POLICY" banner:
+`knowledge_base/` contains four Markdown documents:
 
 | File | Title | Examples of content |
 |------|-------|---------------------|
@@ -317,8 +308,7 @@ calls `get_support_team()` directly (`"routing_method": "python_fallback"`).
 1. **Chunking**: each document is split at its `## ` sections. Sections
    shorter than 200 characters are merged with the next one; sections longer
    than 1,200 characters are split at paragraph breaks. Every chunk starts
-   with `"<document title> - <section>"` so it makes sense on its own. The
-   fictional banner is not used as policy content.
+   with `"<document title> - <section>"` so it makes sense on its own. Document headings and section content are used for retrieval.
 2. **Embedding**: each chunk is turned into a list of 384 numbers with
    FastEmbed (`BAAI/bge-small-en-v1.5`) on the local CPU. Texts with similar
    meaning get similar numbers.
@@ -336,10 +326,10 @@ first run downloads the model (about 65 MB) into `.fastembed_cache/`.
 2. pgvector finds the **top 3** chunks by **cosine distance**
    (`embedding <=> query`), closest first.
 3. Chunks with a distance above **0.33** are ignored. This threshold was
-   measured on the sample documents: related questions had a best match of
+   measured against the current knowledge-base documents: related questions had a best match of
    0.10–0.30, unrelated ones (bugs, outages, small talk) 0.38 or more.
 4. `sources` lists each retrieved document once, with the label
-   "Fictional sample policy".
+   "Policy reference".
 
 `policy_status` in the response is `found`, `no_relevant_policy` or
 `unavailable` (embedding model or database could not be used). When nothing
@@ -349,7 +339,7 @@ must not state policy rules or timelines.
 ### Context injection and grounding rules
 
 The retrieved chunks are placed in the system prompt under
-"POLICY CONTEXT (FICTIONAL SAMPLE POLICIES ...)", with these rules:
+"POLICY CONTEXT (SUPPORT KNOWLEDGE BASE ...)", with these rules:
 
 - use the policy context as the only source of policy facts;
 - if it does not answer the question, say that the available policy
@@ -381,7 +371,7 @@ with the Refund Policy retrieved:
 |--------|------|-------------|
 | GET  | `/` | Liveness check (public) |
 | GET  | `/health/ready` | Readiness check (public): 200 `{"status": "ready"}` when the database answers, else 503 |
-| POST | `/chat` | General AI chat (Month 1) — **development only** (`APP_ENV=development`), **token required** |
+| POST | `/chat` | General AI chat — **development only** (`APP_ENV=development`), **token required** |
 | POST | `/triage` | Triage, memory, RAG and saving (see below) — **token required** |
 | GET  | `/conversations` | The signed-in staff member's conversations, most recent first — **token required** |
 | GET  | `/conversations/{id}` | Messages and tickets of one conversation (404 if not theirs) — **token required** |
@@ -427,7 +417,7 @@ Example response:
   "tools_used": ["get_support_team", "get_priority_guidance"],
   "sources": [
     { "title": "Refund Policy", "filename": "refund_policy.md",
-      "label": "Fictional sample policy" }
+      "label": "Policy reference" }
   ],
   "policy_status": "found",
   "ticket_id": 7,
@@ -623,11 +613,11 @@ python -m unittest discover tests -v
 
 | File | Covers |
 |------|--------|
-| `test_triage.py` | Month 2: tools, tool loop, priority rules, validator, 10 scenarios |
+| `test_triage.py` | Tools, tool loop, priority rules, validator, 10 scenarios |
 | `test_init_db.py`, `test_seed_db.py` | Database setup and seeding |
 | `test_conversations.py` | Users, conversations, messages, tickets, ownership, 503 handling; follow-ups keep the original ticket, new requests create one |
 | `test_memory.py` | History sent to the AI, roles, order, 10-message limit, isolation |
-| `test_rag.py` | Sample documents, chunking, ingestion, duplicates, retrieval, threshold, real model |
+| `test_rag.py` | Knowledge-base documents, chunking, ingestion, duplicates, retrieval, threshold, real model |
 | `test_grounding.py` | Policy context in the prompt, timeline grounding, completed-action claims, API sources |
 | `test_auth.py` | Token verification (claims, algorithm, expiry, skew, secrets), settings validation, 401/403 |
 | `test_triage.py` (`ProtectedEndpointTests`) | Every endpoint requires a token; unapproved email → 403; identity only from the token |
@@ -655,18 +645,6 @@ cd frontend && npm test && npm run build && npm run lint
 
 ---
 
-## Roadmap
-
-- **Month 1 (done):** FastAPI backend, AI integration, Next.js UI.
-- **Month 2 (done):** categories, priorities, Python tools, structured
-  classification, AI tool calling, output validation, tests.
-- **Month 3 (done):** PostgreSQL persistence, conversation memory, RAG with
-  fictional sample policies, grounded timelines, frontend history and sources.
-- **Month 4 (in progress):** Google sign-in for approved staff (Auth.js),
-  short-lived signed tokens between Next.js and FastAPI, protected
-  endpoints.
-- **Later (not implemented):** deployment, roles, audit logging.
-
 ## Known limitations
 
 - Rate limits and retry protection are kept in memory in one backend
@@ -681,8 +659,6 @@ cd frontend && npm test && npm run build && npm run lint
   token stays valid for at most 60 seconds.
 - Real Google sign-in needs your own OAuth client and cannot be covered by
   the automated tests; the allowlist rule and the token handling are.
-- The policies are fictional samples; answers based on them are not real
-  company policy.
 - Priority rules and the response validator use keyword and regex matching.
   They can miss unusual wording, and the validator is deliberately strict:
   it can replace acceptable replies with the safe fallback (for example a

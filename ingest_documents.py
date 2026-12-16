@@ -1,5 +1,5 @@
 """
-Load the fictional sample policy documents into the database for RAG.
+Load support knowledge-base documents into the database for RAG.
 
 Usage (from the project root, after init_db.py and seed_db.py):
     python ingest_documents.py --target test   # uses TEST_DATABASE_URL
@@ -31,7 +31,7 @@ from services.embedding_service import EmbeddingUnavailableError, MODEL_NAME
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Embed and store the sample policy documents."
+        description="Embed and store support knowledge-base documents."
     )
     parser.add_argument(
         "--target",

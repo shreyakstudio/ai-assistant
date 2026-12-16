@@ -1,8 +1,5 @@
 """
-Retrieval-augmented generation (RAG) over the sample policy documents.
-
-The documents in knowledge_base/ are FICTIONAL SAMPLE POLICIES written
-for this internship project. They are not real company policies.
+Retrieval-augmented generation (RAG) over the support knowledge base.
 
 Three parts:
 1. Chunking:  split each Markdown document into sections.
@@ -26,7 +23,7 @@ KNOWLEDGE_BASE_DIR = Path(__file__).resolve().parent.parent / "knowledge_base"
 
 logger = logging.getLogger(__name__)
 
-SOURCE_LABEL = "Fictional sample policy"
+SOURCE_LABEL = "Policy reference"
 
 # Chunk size limits, in characters
 MIN_CHUNK_CHARS = 200
@@ -37,7 +34,7 @@ TOP_K = 3
 
 # Cosine distance: 0 = same meaning, larger = less related.
 # Chunks further away than this are ignored. Chosen from real
-# measurements with BAAI/bge-small-en-v1.5 on the sample documents:
+# measurements with BAAI/bge-small-en-v1.5 on the knowledge-base documents:
 # related questions had a best match of 0.10-0.30, unrelated ones
 # (bugs, outages, small talk) 0.38 or more. See tests/test_rag.py.
 MAX_DISTANCE = 0.33
@@ -54,8 +51,7 @@ def parse_document(text: str) -> tuple[str, list[tuple[str, str]]]:
     title    = the "# " heading
     sections = [(section heading, section text), ...] from "## " headings
 
-    Blockquote lines (the fictional-sample banner) are not used as
-    policy content; the label is attached to every source instead.
+    Blockquote lines are excluded from retrieved policy content.
     """
 
     title = ""

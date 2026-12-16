@@ -1,6 +1,5 @@
 """
-Tests for grounding AI answers in the retrieved (fictional sample)
-policy text:
+Tests for grounding AI answers in retrieved support knowledge-base content:
 
 - the retrieved chunks are really placed in the Groq prompt
 - timelines are only allowed if they appear in the retrieved chunks
@@ -91,7 +90,7 @@ class PromptIntegrationTests(MockedGroqTestCase):
         self.triage([REFUND_CHUNK, PAYMENT_CHUNK])
         prompt = " ".join(self.system_prompt().split())
 
-        self.assertIn("FICTIONAL SAMPLE POLICIES", prompt)
+        self.assertIn("SUPPORT KNOWLEDGE BASE", prompt)
         self.assertIn("[1] Refund Policy (refund_policy.md)", prompt)
         self.assertIn("[2] Payment Policy (payment_policy.md)", prompt)
         self.assertIn("within 5–7 business days", prompt)
@@ -234,9 +233,9 @@ class ApiSourcesTests(unittest.TestCase):
 
         self.assertEqual(data["sources"], [
             {"title": "Refund Policy", "filename": "refund_policy.md",
-             "label": "Fictional sample policy"},
+             "label": "Policy reference"},
             {"title": "Payment Policy", "filename": "payment_policy.md",
-             "label": "Fictional sample policy"},
+             "label": "Policy reference"},
         ])
         self.assertEqual(data["policy_status"], "found")
 

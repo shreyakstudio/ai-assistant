@@ -1,8 +1,5 @@
 # Payment Policy
 
-> **FICTIONAL SAMPLE POLICY.** This document was written only to demonstrate
-> retrieval-augmented generation (RAG) in an internship project. It is NOT an
-> actual policy of West Coast Technologies LLP or of any real company.
 
 ## Accepted Payment Methods
 

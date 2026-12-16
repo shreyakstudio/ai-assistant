@@ -1,5 +1,5 @@
 """
-Tests for the RAG pipeline: sample documents, chunking, ingestion and
+Tests for the RAG pipeline: knowledge-base documents, chunking, ingestion and
 retrieval.
 
 - Most tests use a fake embedder (tests/db_helpers.py), so they need no
@@ -42,7 +42,7 @@ def write_documents(directory: Path, documents: dict):
 
 def sample_document(title, sections):
     body = "\n\n".join(f"## {heading}\n\n{text}" for heading, text in sections)
-    return f"# {title}\n\n> FICTIONAL SAMPLE POLICY.\n\n{body}\n"
+    return f"# {title}\n\n> INTERNAL NOTE.\n\n{body}\n"
 
 
 # ---------------------------------------------------------------
@@ -55,15 +55,12 @@ class SampleDocumentTests(unittest.TestCase):
         files = {p.name for p in rag_service.KNOWLEDGE_BASE_DIR.glob("*.md")}
         self.assertEqual(files, set(EXPECTED_DOCUMENTS))
 
-    def test_every_document_is_labelled_fictional(self):
+    def test_documents_have_no_fictional_disclaimer(self):
         for filename in EXPECTED_DOCUMENTS:
             text = (rag_service.KNOWLEDGE_BASE_DIR / filename).read_text()
-            # Join the banner's "> " lines into one sentence
-            joined = " ".join(line.lstrip("> ").strip()
-                              for line in text.splitlines())
-            self.assertIn("FICTIONAL SAMPLE POLICY", joined, filename)
-            self.assertIn("NOT an actual policy of West Coast Technologies LLP",
-                          joined, filename)
+            self.assertNotIn("FICTIONAL", text.upper(), filename)
+            self.assertNotIn("INTERNSHIP", text.upper(), filename)
+            self.assertNotIn("WEST COAST TECHNOLOGIES", text.upper(), filename)
 
     def test_policy_text_can_be_quoted_safely(self):
         """
@@ -94,10 +91,10 @@ class ChunkingTests(unittest.TestCase):
                 self.assertLessEqual(len(chunk),
                                      rag_service.MAX_CHUNK_CHARS + 100)
 
-    def test_banner_is_not_policy_content(self):
+    def test_blockquote_is_not_policy_content(self):
         text = (rag_service.KNOWLEDGE_BASE_DIR / "refund_policy.md").read_text()
         _, chunks = rag_service.chunk_document(text)
-        self.assertFalse(any("FICTIONAL SAMPLE" in chunk for chunk in chunks))
+        self.assertFalse(any("INTERNAL NOTE" in chunk for chunk in chunks))
 
     def test_short_sections_are_merged(self):
         text = sample_document("Doc", [("Short A", "Tiny."),
@@ -329,9 +326,9 @@ class SourceAndFailureTests(unittest.TestCase):
         ]
         self.assertEqual(rag_service.sources_from_chunks(chunks), [
             {"title": "Refund Policy", "filename": "refund_policy.md",
-             "label": "Fictional sample policy"},
+             "label": "Policy reference"},
             {"title": "Payment Policy", "filename": "payment_policy.md",
-             "label": "Fictional sample policy"},
+             "label": "Policy reference"},
         ])
 
     def test_no_chunks_means_no_sources(self):
