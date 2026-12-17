@@ -34,6 +34,29 @@ const json = (body: unknown, status = 200, headers: Record<string, string> = {})
     headers: { "Content-Type": "application/json", ...headers },
   });
 
+test("the optional contact and transaction ID are forwarded, trimmed", () => {
+  assert.equal(
+    complaintBody({
+      message: "I was charged twice.",
+      contact: "  customer@example.com ",
+      transaction_id: " TXN12345 ",
+      conversation_id: 3,
+    }),
+    JSON.stringify({
+      message: "I was charged twice.",
+      contact: "customer@example.com",
+      transaction_id: "TXN12345",
+    })
+  );
+});
+
+test("empty or non-text optional details are left out", () => {
+  assert.equal(
+    complaintBody({ message: "I was charged twice.", contact: "   ", transaction_id: 12345 }),
+    JSON.stringify({ message: "I was charged twice." })
+  );
+});
+
 test("only the complaint text is forwarded", () => {
   assert.equal(
     complaintBody({

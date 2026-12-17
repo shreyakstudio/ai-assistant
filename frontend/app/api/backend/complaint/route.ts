@@ -4,8 +4,9 @@
 // Same protection as /api/backend/triage: same-origin check, signed-in
 // session on STAFF_EMAILS, a 60-second signed token for the backend. The
 // backend runs its existing classification, routing, RAG, ticket creation
-// and reply. Only the complaint text is forwarded, and only the reply and
-// ticket reference are returned (lib/customer-complaint.ts).
+// and reply. Only the complaint text and the optional contact and
+// transaction ID are forwarded, and only the ticket reference is
+// returned (lib/customer-complaint.ts).
 
 import { forwardToBackend, isSameOriginRequest, requireStaffEmail } from "@/lib/backend";
 import { complaintBody, forCustomer } from "@/lib/customer-complaint";

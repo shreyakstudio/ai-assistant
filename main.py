@@ -78,6 +78,9 @@ app = FastAPI(
 # Longest customer message accepted (characters, after trimming)
 MAX_MESSAGE_CHARS = 4000
 
+# Longest optional complaint details accepted (characters, after trimming)
+MAX_DETAIL_CHARS = {"contact": 200, "transaction_id": 100}
+
 
 class ChatRequest(BaseModel):
     # Unknown fields (for example an old "user_email") are rejected
@@ -112,6 +115,32 @@ class TriageRequest(ChatRequest):
     # Chosen by the browser for each new message and sent again when the
     # same message is retried, so a retry never creates a second ticket
     request_id: UUID | None = None
+
+    # Optional details from the customer complaint form, saved with a NEW
+    # ticket for staff (ignored for a follow-up). Never sent to the AI.
+    contact: str | None = None
+    transaction_id: str | None = None
+
+    @field_validator("contact", "transaction_id")
+    @classmethod
+    def validate_detail(cls, value, info):
+        if value is None:
+            return None
+
+        value = value.strip()
+
+        if not value:
+            return None
+
+        limit = MAX_DETAIL_CHARS[info.field_name]
+
+        if len(value) > limit:
+            raise ValueError(f"Too long (at most {limit} characters).")
+
+        if any(not character.isprintable() for character in value):
+            raise ValueError("Must be a single line of text.")
+
+        return value
 
 
 DATABASE_ERROR = HTTPException(
@@ -358,6 +387,8 @@ def run_triage(request: TriageRequest, email: str, db: Session) -> dict:
             result=result,
             assigned_team=assigned_team,
             existing_ticket=original_ticket,
+            contact=request.contact,
+            transaction_id=request.transaction_id,
         )
 
     except LookupError:

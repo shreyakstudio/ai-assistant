@@ -183,6 +183,8 @@ export default function ConversationView({
               ticketId: turn.ticket?.id ?? null,
               ticketStatus: turn.ticketStatus,
               summary: turn.parsed.summary,
+              contact: turn.ticket?.contact,
+              transactionId: turn.ticket?.transaction_id,
             };
           } else if (turn.ticket && turn.ticketStatus === "created") {
             data = {
@@ -193,6 +195,8 @@ export default function ConversationView({
               ticketId: turn.ticket.id,
               ticketStatus: "created",
               summary: turn.ticket.summary ?? "",
+              contact: turn.ticket.contact,
+              transactionId: turn.ticket.transaction_id,
             };
           }
 

@@ -16,6 +16,7 @@ from models import (
     SupportCategory,
     SupportTeam,
     Ticket,
+    TicketDetails,
     User,
 )
 from schemas import TriageResult
@@ -120,7 +121,9 @@ def format_assistant_message(result: TriageResult, assigned_team: str) -> str:
 def save_triage(db: Session, email: str, conversation_id: int | None,
                 message: str, result: TriageResult,
                 assigned_team: str,
-                existing_ticket: Ticket | None = None) -> tuple[int, int]:
+                existing_ticket: Ticket | None = None,
+                contact: str | None = None,
+                transaction_id: str | None = None) -> tuple[int, int]:
     """
     Save one triaged support issue in a single transaction:
     the user (if new), the conversation (if new), the user's message,
@@ -130,6 +133,9 @@ def save_triage(db: Session, email: str, conversation_id: int | None,
     ticket. The two messages are added to the conversation and the
     existing ticket is continued: no new ticket is created and the
     existing ticket is not changed.
+
+    contact, transaction_id: optional details from the customer, saved
+    with a NEW ticket only (a follow-up never changes the ticket).
 
     Returns (ticket_id, conversation_id).
     Raises LookupError if conversation_id is not this user's, or if
@@ -189,6 +195,11 @@ def save_triage(db: Session, email: str, conversation_id: int | None,
             )
             db.add(ticket)
 
+            if contact or transaction_id:
+                ticket.details = TicketDetails(
+                    contact=contact, transaction_id=transaction_id
+                )
+
         db.commit()
 
     except Exception:
@@ -244,6 +255,9 @@ def conversation_details(conversation: Conversation) -> dict:
                 "assigned_team": ticket.team.name,
                 "summary": ticket.summary,
                 "suggested_response": ticket.suggested_response,
+                "contact": ticket.details.contact if ticket.details else None,
+                "transaction_id": (ticket.details.transaction_id
+                                   if ticket.details else None),
                 "created_at": ticket.created_at,
             }
             for ticket in sorted(conversation.tickets, key=lambda t: t.id)

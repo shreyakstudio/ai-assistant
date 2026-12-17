@@ -10,6 +10,9 @@ export type TicketInfo = {
   assigned_team: string;
   summary?: string;
   suggested_response?: string;
+  // Optional details the customer gave with the complaint
+  contact?: string | null;
+  transaction_id?: string | null;
   created_at?: string;
 };
 

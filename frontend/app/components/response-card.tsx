@@ -26,6 +26,9 @@ export type ResponseCardData = {
   // "continued" when this reply is a follow-up on an existing ticket
   ticketStatus?: TicketStatus | null;
   summary: string;
+  // Optional details the customer gave with the complaint
+  contact?: string | null;
+  transactionId?: string | null;
   // Only known for a reply produced in this session
   sources?: Source[];
   policyStatus?: TriageResult["policy_status"];
@@ -146,6 +149,17 @@ export default function ResponseCard({ data }: { data: ResponseCardData }) {
             )}
           </Field>
         </dl>
+
+        {(data.contact || data.transactionId) && (
+          <dl className="mt-4 grid grid-cols-1 gap-x-5 gap-y-4 sm:grid-cols-2">
+            <Field label="Customer contact">
+              <span className="break-words">{data.contact || "Not provided"}</span>
+            </Field>
+            <Field label="Transaction / order ID">
+              <span className="break-words">{data.transactionId || "Not provided"}</span>
+            </Field>
+          </dl>
+        )}
 
         {data.summary && (
           <div className="mt-5">

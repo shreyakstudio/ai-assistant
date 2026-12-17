@@ -572,6 +572,101 @@ class ConversationPersistenceTests(unittest.TestCase):
                          "Payments Support")
         self.assertEqual(data["tickets"][0]["priority"], "High")
 
+    # Optional contact and transaction details (customer complaint form)
+
+    def details_of(self, conversation_id, email="alice@example.com"):
+        data = self.get(f"/conversations/{conversation_id}",
+                        email=email).json()
+        ticket = data["tickets"][0]
+        return ticket["contact"], ticket["transaction_id"]
+
+    def test_contact_and_transaction_id_are_saved_with_a_new_ticket(self):
+        created = self.triage("I was charged twice.",
+                              contact="  customer@example.com ",
+                              transaction_id=" TXN12345 ").json()
+
+        self.assertEqual(self.details_of(created["conversation_id"]),
+                         ("customer@example.com", "TXN12345"))
+
+        details = self.session.get(self.models.TicketDetails,
+                                   created["ticket_id"])
+        self.assertEqual(details.contact, "customer@example.com")
+        self.assertEqual(details.transaction_id, "TXN12345")
+
+    def test_details_are_optional(self):
+        details_before = self.count(self.models.TicketDetails)
+        created = self.triage("I was charged twice.", contact="   ").json()
+
+        self.assertEqual(self.details_of(created["conversation_id"]),
+                         (None, None))
+        self.assertEqual(self.count(self.models.TicketDetails),
+                         details_before)
+
+    def test_only_one_detail_can_be_given(self):
+        created = self.triage("I was charged twice.",
+                              transaction_id="ORD-778").json()
+
+        self.assertEqual(self.details_of(created["conversation_id"]),
+                         (None, "ORD-778"))
+
+    def test_details_are_never_sent_to_the_ai(self):
+        self.triage("I was charged twice.", contact="customer@example.com",
+                    transaction_id="TXN12345")
+
+        sent = repr(self.mock_ai.call_args)
+        self.assertNotIn("customer@example.com", sent)
+        self.assertNotIn("TXN12345", sent)
+
+    def test_details_are_not_in_the_saved_messages(self):
+        created = self.triage("I was charged twice.",
+                              contact="customer@example.com",
+                              transaction_id="TXN12345").json()
+
+        data = self.get(f"/conversations/{created['conversation_id']}").json()
+        for message in data["messages"]:
+            self.assertNotIn("customer@example.com", message["content"])
+            self.assertNotIn("TXN12345", message["content"])
+
+    def test_follow_up_does_not_change_the_ticket_details(self):
+        first = self.triage("I was charged twice.",
+                            contact="customer@example.com").json()
+        details_before = self.count(self.models.TicketDetails)
+
+        second = self.triage("Both transactions are marked successful.",
+                             conversation_id=first["conversation_id"],
+                             contact="other@example.com",
+                             transaction_id="TXN67890").json()
+
+        self.assertEqual(second["ticket_status"], "continued")
+        self.assertEqual(self.details_of(first["conversation_id"]),
+                         ("customer@example.com", None))
+        self.assertEqual(self.count(self.models.TicketDetails),
+                         details_before)
+
+    def test_too_long_details_are_rejected_and_nothing_is_saved(self):
+        tickets_before = self.count(self.models.Ticket)
+
+        for extra in ({"contact": "a" * 201},
+                      {"transaction_id": "T" * 101},
+                      {"contact": "a@example.com\nBcc: x"},
+                      {"contact": 12345}):
+            with self.subTest(extra=extra):
+                response = self.triage("I was charged twice.", **extra)
+                self.assertEqual(response.status_code, 422)
+
+        self.assertEqual(self.count(self.models.Ticket), tickets_before)
+        self.mock_ai.assert_not_called()
+
+    def test_another_staff_member_cannot_read_the_details(self):
+        created = self.triage("I was charged twice.",
+                              contact="customer@example.com").json()
+
+        response = self.get(f"/conversations/{created['conversation_id']}",
+                            email="bob@example.com")
+
+        self.assertEqual(response.status_code, 404)
+        self.assertNotIn("customer@example.com", response.text)
+
     def test_get_another_users_conversation_returns_404(self):
         created = self.triage(email="alice@example.com").json()
 

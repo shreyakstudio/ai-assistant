@@ -31,6 +31,7 @@ EXPECTED_TABLES = {
     "conversations",
     "messages",
     "tickets",
+    "ticket_details",
     "documents",
     "document_chunks",
 }

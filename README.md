@@ -167,11 +167,17 @@ users 1─N conversations 1─N messages
                 │
                 1─N tickets N─1 support_categories
                          N─1 support_teams
+                         1─0..1 ticket_details
 documents 1─N document_chunks (embedding vector(384))
 ```
 
 - A **ticket** belongs to a conversation; its user is the conversation's user.
 - **messages** have the role `user` or `assistant`.
+- **ticket_details** (optional, one row per ticket): the contact and the
+  transaction or order ID a customer gave with a new complaint. Shown to
+  staff only and never sent to the AI service. After updating, run
+  `python init_db.py --target test` and `--target dev` once: it only adds
+  this missing table and leaves existing tables and data unchanged.
 - **document_chunks** store a piece of a policy document and its embedding.
 
 ### PostgreSQL and pgvector setup (macOS, Homebrew)
@@ -406,6 +412,10 @@ verified token; the API has no `user_email` field or query parameter.
   (same `ticket_id`, category, priority and assigned team) with
   `"ticket_status": "continued"`. Without it, a new conversation and ticket
   are created (`"ticket_status": "created"`).
+- `contact` (optional, up to 200 characters) and `transaction_id`
+  (optional, up to 100 characters): single-line details from the customer
+  complaint form, saved with a **new** ticket for staff (ignored for a
+  follow-up). They are never sent to the AI service.
 - `request_id` (optional UUID): the page creates one per message and sends
   it again when the same message is retried. A retry of a request that
   already finished returns the **same** result instead of creating a second

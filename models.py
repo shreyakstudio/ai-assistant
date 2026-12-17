@@ -151,6 +151,31 @@ class Ticket(Base):
     )
     team: Mapped["SupportTeam"] = relationship(back_populates="tickets")
 
+    # Optional contact and transaction details given with the complaint
+    details: Mapped["TicketDetails | None"] = relationship(
+        back_populates="ticket", uselist=False
+    )
+
+
+class TicketDetails(Base):
+    """
+    Optional details a customer gives with a new complaint: how to
+    contact them and a transaction or order ID. Kept in their own table
+    (one row per ticket, only when something was given), so existing
+    tickets and tables are unchanged. Never sent to the AI service.
+    """
+
+    __tablename__ = "ticket_details"
+
+    ticket_id: Mapped[int] = mapped_column(
+        ForeignKey("tickets.id"), primary_key=True
+    )
+    contact: Mapped[str | None] = mapped_column(String(200))
+    transaction_id: Mapped[str | None] = mapped_column(String(100))
+    created_at: Mapped[datetime] = created_at_column()
+
+    ticket: Mapped["Ticket"] = relationship(back_populates="details")
+
 
 class Document(Base):
     __tablename__ = "documents"

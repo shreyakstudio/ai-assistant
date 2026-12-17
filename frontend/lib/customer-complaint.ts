@@ -1,7 +1,8 @@
 // The customer complaint screen (/customer) sends a complaint to the same
 // backend POST /triage as the staff dashboard. These helpers make sure that:
-// - only the complaint text is forwarded (always a new ticket; a customer
-//   cannot continue or read any staff conversation), and
+// - only the complaint text and the optional contact and transaction ID
+//   are forwarded (always a new ticket; a customer cannot continue or
+//   read any staff conversation), and
 // - only the ticket reference comes back. The AI-generated suggested
 //   response is a draft for staff (who contact the customer outside the
 //   application), so it is not sent to the customer's browser, and nor
@@ -15,16 +16,30 @@ export type CustomerReply = {
   ticket_id: number;
 };
 
+/** Optional details the customer can add; saved with the ticket for staff. */
+export const OPTIONAL_DETAILS = ["contact", "transaction_id"] as const;
+
+/** Longest accepted value of each optional detail (same as the backend). */
+export const DETAIL_MAX_LENGTH = { contact: 200, transaction_id: 100 } as const;
+
 /**
- * The body to forward to POST /triage: just { message }, or null if the
- * request has no complaint text. Every other field is dropped. Length and
- * content are validated by the backend, as for the staff dashboard.
+ * The body to forward to POST /triage: { message } plus any non-empty
+ * optional details (contact, transaction_id), or null if the request has
+ * no complaint text. Every other field is dropped. Length and content are
+ * validated by the backend, as for the staff dashboard.
  */
 export function complaintBody(data: unknown): string | null {
   if (data === null || typeof data !== "object" || Array.isArray(data)) return null;
-  const message = (data as Record<string, unknown>).message;
+  const fields = data as Record<string, unknown>;
+  const message = fields.message;
   if (typeof message !== "string" || !message.trim()) return null;
-  return JSON.stringify({ message });
+
+  const body: Record<string, string> = { message };
+  for (const name of OPTIONAL_DETAILS) {
+    const value = fields[name];
+    if (typeof value === "string" && value.trim()) body[name] = value.trim();
+  }
+  return JSON.stringify(body);
 }
 
 /** Only the customer-visible field of a triage answer (an allowlist). */
