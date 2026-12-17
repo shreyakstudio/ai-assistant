@@ -57,6 +57,42 @@ class ChooseDatabaseUrlTests(unittest.TestCase):
             self.choose("test", {"DATABASE_URL": same,
                                  "TEST_DATABASE_URL": same})
 
+    # Hosting platforms (Render) give postgres:// or postgresql:// URLs
+
+    def test_hosting_urls_use_psycopg_3(self):
+        for given in ("postgres://u:p@db.example.com:5432/support_triage",
+                      "postgresql://u:p@db.example.com:5432/support_triage"):
+            with self.subTest(given=given):
+                url = self.choose("dev", {"DATABASE_URL": given})
+                self.assertEqual(
+                    url,
+                    "postgresql+psycopg://u:p@db.example.com:5432/"
+                    "support_triage")
+
+    def test_url_with_a_driver_is_unchanged(self):
+        self.assertEqual(self.choose("dev", {"DATABASE_URL": DEV_URL}),
+                         DEV_URL)
+
+    def test_same_database_in_two_url_styles_is_rejected(self):
+        with self.assertRaises(RuntimeError):
+            self.choose("test", {
+                "DATABASE_URL": "postgres://localhost/support_triage_test",
+                "TEST_DATABASE_URL":
+                    "postgresql+psycopg://localhost/support_triage_test",
+            })
+
+    def test_normalize_database_url(self):
+        from db_url import normalize_database_url
+
+        self.assertEqual(normalize_database_url("postgres://h/d"),
+                         "postgresql+psycopg://h/d")
+        self.assertEqual(normalize_database_url("postgresql://h/d"),
+                         "postgresql+psycopg://h/d")
+        self.assertEqual(normalize_database_url("postgresql+psycopg://h/d"),
+                         "postgresql+psycopg://h/d")
+        self.assertEqual(normalize_database_url("sqlite:///x.db"),
+                         "sqlite:///x.db")
+
     def test_test_database_name_must_end_with_test(self):
         with self.assertRaises(RuntimeError):
             self.choose("test", {"DATABASE_URL": DEV_URL,

@@ -23,6 +23,8 @@ import sys
 from dotenv import load_dotenv
 from sqlalchemy.engine import make_url
 
+from db_url import normalize_database_url
+
 
 EXPECTED_TABLES = {
     "users",
@@ -50,6 +52,10 @@ def choose_database_url(target: str) -> str:
 
     dev_url = os.getenv("DATABASE_URL")
     test_url = os.getenv("TEST_DATABASE_URL")
+
+    # postgres:// and postgresql:// URLs (hosting platforms) use psycopg 3
+    dev_url = normalize_database_url(dev_url) if dev_url else dev_url
+    test_url = normalize_database_url(test_url) if test_url else test_url
 
     if target == "dev":
         if not dev_url:
