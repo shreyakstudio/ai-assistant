@@ -17,6 +17,9 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import httpx
+from groq import BadRequestError
+
 # ai_service.py requires an API key at import time. A fake one is
 # enough because every AI call below is mocked.
 os.environ.setdefault("GROQ_API_KEY", "test-key-not-real")
@@ -66,6 +69,14 @@ def classification(category, priority, summary="Summary.",
         "summary": summary,
         "suggested_response": suggested_response,
     }))
+
+
+def bad_request(text, code=None):
+    """Groq rejected the request (HTTP 400), e.g. invalid JSON output."""
+    request = httpx.Request("POST", "https://api.groq.com/openai/v1/chat")
+    response = httpx.Response(400, request=request)
+    body = {"message": text, "type": "invalid_request_error", "code": code}
+    return BadRequestError(text, response=response, body=body)
 
 
 def both_tools(category):
@@ -580,17 +591,95 @@ class AIFailureTests(MockedAITestCase):
         self.assertEqual(response.json()["detail"],
                          "Unable to process the support issue.")
 
-    def test_classification_not_json_returns_502(self):
-        self.set_ai_replies(ai_reply("Sorry, I can't help with that."))
-        self.assertEqual(self.triage("Help").status_code, 502)
+    # An unusable classification is asked for once more, then fails
 
-    def test_classification_unknown_category_returns_502(self):
-        self.set_ai_replies(classification("Shipping", "High"))
+    def test_classification_not_json_twice_returns_502(self):
+        self.set_ai_replies(ai_reply("Sorry, I can't help with that."),
+                            ai_reply("Still not JSON."))
+        self.assertEqual(self.triage("Help").status_code, 502)
+        self.assertEqual(self.ai_call_count(), 2)
+
+    def test_classification_unknown_category_twice_returns_502(self):
+        self.set_ai_replies(classification("Shipping", "High"),
+                            classification("Shipping", "High"))
         self.assertEqual(self.triage("Where is my parcel?").status_code, 502)
+        self.assertEqual(self.ai_call_count(), 2)
 
-    def test_classification_empty_returns_502(self):
-        self.set_ai_replies(ai_reply(None))
+    def test_classification_empty_twice_returns_502(self):
+        self.set_ai_replies(ai_reply(None), ai_reply(None))
         self.assertEqual(self.triage("Help").status_code, 502)
+        self.assertEqual(self.ai_call_count(), 2)
+
+    def test_unusable_classification_is_asked_for_again(self):
+        message = ("My account is locked after too many login attempts "
+                   "and the password reset email never arrives.")
+
+        for unusable in (ai_reply(None),
+                         ai_reply('{"category": "Account & Login'),
+                         classification("Account and Login", "High")):
+            with self.subTest(unusable=unusable):
+                self.mock_groq.chat.completions.create.reset_mock()
+                self.set_ai_replies(
+                    unusable,
+                    classification("Account & Login Issues", "Medium"),
+                    both_tools("Account & Login Issues"),
+                    final_answer("Account Support", "Medium"),
+                )
+
+                response = self.triage(message)
+                data = response.json()
+
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(data["category"], "Account & Login Issues")
+                self.assertEqual(data["assigned_team"], "Account Support")
+                # "locked" is always High (Python rule)
+                self.assertEqual(data["priority"], "High")
+                self.assertEqual(self.ai_call_count(), 4)
+
+    def test_rejected_json_output_is_asked_for_again(self):
+        self.set_ai_replies(
+            bad_request("Failed to validate JSON", "json_validate_failed"),
+            classification("Payment Issues", "High"),
+            both_tools("Payment Issues"),
+            final_answer("Payments Support", "High"),
+        )
+
+        response = self.triage("I was charged twice.")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["assigned_team"], "Payments Support")
+
+    def test_rejected_json_output_twice_returns_502(self):
+        rejected = ("Failed to validate JSON", "json_validate_failed")
+        self.set_ai_replies(bad_request(*rejected), bad_request(*rejected))
+        self.assertEqual(self.triage("Help").status_code, 502)
+        self.assertEqual(self.ai_call_count(), 2)
+
+    def test_other_bad_requests_are_not_asked_for_again(self):
+        self.set_ai_replies(bad_request("Invalid model", "model_not_found"),
+                            classification("Payment Issues", "High"))
+        self.assertEqual(self.triage("I was charged twice.").status_code, 502)
+        self.assertEqual(self.ai_call_count(), 1)
+
+    def test_rejected_json_output_in_full_error_body_is_recognised(self):
+        error = bad_request("Failed to validate JSON")
+        error.body = {"error": {"code": "json_validate_failed"}}
+        self.assertTrue(ai_service.is_rejected_json_output(error))
+        self.assertFalse(ai_service.is_rejected_json_output(
+            bad_request("bad")))
+
+    def test_classification_leaves_room_for_reasoning_tokens(self):
+        self.set_ai_replies(
+            classification("Payment Issues", "High"),
+            both_tools("Payment Issues"),
+            final_answer("Payments Support", "High"),
+        )
+
+        self.triage("I was charged twice.")
+
+        first_call = self.mock_groq.chat.completions.create.call_args_list[0]
+        self.assertEqual(first_call.kwargs["max_completion_tokens"], 2048)
+        self.assertEqual(first_call.kwargs["model"], "openai/gpt-oss-20b")
 
     def test_unknown_tool_error_is_sent_back_and_agent_recovers(self):
         self.set_ai_replies(

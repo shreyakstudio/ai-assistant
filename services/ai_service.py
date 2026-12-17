@@ -6,8 +6,10 @@ import re
 import time
 
 from dotenv import load_dotenv
+from pydantic import ValidationError
 from groq import (
     APIConnectionError,
+    BadRequestError,
     APIStatusError,
     APITimeoutError,
     Groq,
@@ -54,6 +56,13 @@ CHAT_TIME_BUDGET_SECONDS = 30.0
 
 # Do not start a Groq call with less time than this left
 MIN_CALL_SECONDS = 2.0
+
+# An unusable classification (empty, not valid JSON, unknown category) is
+# asked for again, so this many attempts are made at most. The model's
+# hidden reasoning also uses completion tokens, so the limit leaves room
+# for it and for the JSON answer.
+CLASSIFICATION_ATTEMPTS = 2
+CLASSIFICATION_MAX_TOKENS = 2048
 
 client = Groq(api_key=api_key, timeout=GROQ_TIMEOUT_SECONDS, max_retries=0)
 
@@ -696,6 +705,74 @@ def build_history_messages(history: list) -> list:
     ]
 
 
+class InvalidClassificationError(RuntimeError):
+    """The AI's classification was empty, not JSON or not a valid result."""
+
+
+def is_rejected_json_output(error: Exception) -> bool:
+    """
+    Groq answers HTTP 400 with the code "json_validate_failed" when the
+    model's own output was not valid JSON. That depends on the model's
+    answer, not on the request, so asking again can succeed.
+    """
+
+    body = getattr(error, "body", None)
+
+    if isinstance(body, dict) and isinstance(body.get("error"), dict):
+        body = body["error"]
+
+    return isinstance(body, dict) and body.get("code") == "json_validate_failed"
+
+
+def classify(deadline: float, messages: list) -> TriageResult:
+    """
+    Step 1 of a triage: the AI's category, priority, summary and reply.
+
+    The model sometimes returns an unusable answer (empty, cut off, not
+    valid JSON, an unknown category) or Groq rejects its JSON output
+    (HTTP 400, json_validate_failed). Such an answer is asked for again, at most
+    CLASSIFICATION_ATTEMPTS times in all and within the same time budget,
+    before the triage fails.
+    """
+
+    for attempt in range(1, CLASSIFICATION_ATTEMPTS + 1):
+        try:
+            classification = create_completion(
+                deadline,
+                model=MODEL,
+                messages=messages,
+                response_format={"type": "json_object"},
+                temperature=0,
+                max_completion_tokens=CLASSIFICATION_MAX_TOKENS,
+                include_reasoning=False
+            )
+
+            content = classification.choices[0].message.content
+
+            if not content:
+                raise InvalidClassificationError(
+                    "Empty classification response.")
+
+            try:
+                return TriageResult.model_validate(json.loads(content))
+            except (json.JSONDecodeError, ValidationError) as error:
+                raise InvalidClassificationError(
+                    "Invalid classification response.") from error
+
+        except (InvalidClassificationError, BadRequestError) as error:
+            unusable_answer = (
+                isinstance(error, InvalidClassificationError)
+                or is_rejected_json_output(error)
+            )
+
+            # Any other invalid request would fail again: not retried
+            if not unusable_answer or attempt == CLASSIFICATION_ATTEMPTS:
+                raise
+
+            logger.warning("Unusable AI classification (%s); asking again.",
+                           error_name(error))
+
+
 def get_triage_result(message: str, history: list | None = None,
                       policy_chunks: list | None = None):
     """
@@ -795,28 +872,11 @@ def get_triage_result(message: str, history: list | None = None,
 
         prompt += MEMORY_INSTRUCTIONS + build_policy_prompt(policy_chunks)
 
-        classification = create_completion(
-            deadline,
-            model=MODEL,
-            messages=[
-                {"role": "system", "content": prompt},
-                *build_history_messages(history),
-                {"role": "user", "content": message}
-            ],
-            response_format={"type": "json_object"},
-            temperature=0,
-            max_completion_tokens=1024,
-            include_reasoning=False
-        )
-
-        content = classification.choices[0].message.content
-
-        if not content:
-            raise RuntimeError("Empty classification response.")
-
-        result = TriageResult.model_validate(
-            json.loads(content)
-        )
+        result = classify(deadline, [
+            {"role": "system", "content": prompt},
+            *build_history_messages(history),
+            {"role": "user", "content": message}
+        ])
 
         # Step 2: Let the AI agent call the Python tools to route the
         # ticket. If the agent fails or returns something invalid, fall
